@@ -14,7 +14,7 @@ Homebridge plugin for Jeedom.
 
 ### Prérequis
 
-- **Homebridge 2.5.0 minimum** (installé par les dépendances du plugin Jeedom). Les versions précédentes ont des bugs Matter que le plugin ne contourne plus (couleurs des lumières, température des thermostats, accessoires perdus du cache).
+- **Homebridge 2.5.0 minimum, 2.5.1 conseillé** (installé par les dépendances du plugin Jeedom). Les versions précédentes ont des bugs Matter que le plugin ne contourne plus (couleurs des lumières, température des thermostats, accessoires perdus du cache).
 - Matter activé dans la configuration du plugin Jeedom.
 
 ### Types supportés
@@ -47,7 +47,7 @@ Homebridge plugin for Jeedom.
 - **Prise avec consommation ou production mais sans puissance** : la valeur Matter n'est lue qu'au démarrage (pas de mise à jour en direct).
 - **Production** : n'existe pas en HomeKit (ni caractéristique HAP, ni Eve), visible uniquement en Matter.
 - **Lumières** :
-  - un variateur maintenu (variation continue) ne met pas à jour Jeedom pendant le mouvement : Jeedom reçoit la luminosité à son prochain changement ;
+  - un variateur maintenu (variation continue) : avec Homebridge 2.5.1, matter.js va directement au maximum (ou au minimum) et Jeedom reçoit cette luminosité ; le relâchement n'arrête rien. Avec 2.5.0, Jeedom n'est pas mis à jour ;
   - la variation continue de la température couleur (`move` / `step`) n'est pas transmise à Jeedom ;
   - une lumière couleur sans slider reste on/off (toute lumière Matter couleur a un niveau).
 - **Commande ajoutée dans Jeedom à un accessoire Matter existant** (ex. une puissance sur une prise) : elle n'apparaît pas en Matter tant que l'accessoire n'est pas recréé (Homebridge ne compare pas ces clusters au redémarrage). Le plugin l'indique une fois dans le log au démarrage et n'envoie plus cette valeur ; pour recréer l'accessoire : décocher l'équipement pour Homebridge, redémarrer, le recocher et redémarrer.
