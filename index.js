@@ -20,6 +20,7 @@ let Access, Accessory, Service, Characteristic, AdaptiveLightingController, UUID
 const fs = require('fs');
 const myLogger = require('./lib/myLogger').myLogger;
 const express = require('express');
+const crypto = require('crypto');
 
 const debug = {};
 debug.DEBUG = 100;
@@ -96,11 +97,25 @@ function JeedomPlatform(logger, config, api) {
 		
 		this.app = express();
 		this.app.set("query parser", "extended");
+		// every route needs the plugin's API key (written in config.json by the Jeedom plugin), sent by Jeedom as Bearer.
+		// The server only listens on 127.0.0.1, the key also protects it from the other programs of the machine. Compared in constant time
+		const daemonApiKey = Buffer.from(config.daemonApiKey || '');
+		let lastRefusedLog = 0;
+		this.app.use((req, res, next) => {
+			const received = Buffer.from((/^Bearer\s+(\S+)$/i.exec(req.get('Authorization') || '') || [])[1] || '');
+			if (daemonApiKey.length && received.length === daemonApiKey.length && crypto.timingSafeEqual(received, daemonApiKey)) {return next();}
+			if (Date.now() - lastRefusedLog > 60 * 1000) { // one line a minute at most
+				lastRefusedLog = Date.now();
+				this.log('warning',"Requête refusée (clé API absente ou invalide) : "+req.method+" "+req.path+" depuis "+req.ip);
+			}
+			res.status(401).json({'result':'ko','msg':'Unauthorized'});
+		});
 		this.app.get('/config', this.ConfigCMD.bind(this));
 		this.app.use((err, req, res, _next) => {
 			res.type('json');
-			console.log('error',err);
-			res.json({'result':'ko','msg':err});
+			const msg = err && err.message ? err.message : String(err);
+			this.log('error','Erreur du serveur de configuration : '+msg);
+			res.json({'result':'ko','msg':msg});
 		});	
 		
 		this.DEV_DEBUG = DEV_DEBUG; // for passing by
@@ -131,9 +146,10 @@ function JeedomPlatform(logger, config, api) {
 				/** Listen **/
 				let port=0;
 				if(fs.existsSync('/homebridge/')) { port=8582; } // if docker, use the port next to homebridge-config-ui
-				this.server = this.app.listen(port, '0.0.0.0', () => {
-					this.log('info',"On écoute les messages sur le port "+this.server.address().port);
-					this.jeedomClient.daemonIsReady(this.server.address().port);
+				// only Jeedom, on the same machine (or the same Docker container), talks to this server
+				this.server = this.app.listen(port, '127.0.0.1', () => {
+					this.log('info',"On écoute les messages de Jeedom sur 127.0.0.1:"+this.server.address().port);
+					this.jeedomClient.daemonIsReady(this.server.address().port).catch((err) => {this.log('warning',"Port du démon non transmis à Jeedom (le changement de niveau de log ne s'appliquera qu'au redémarrage) : "+(err && err.message ? err.message : err));});
 				});
 				this.addAccessories();
 			});
