@@ -111,6 +111,10 @@ function JeedomPlatform(logger, config, api) {
 			res.status(401).json({'result':'ko','msg':'Unauthorized'});
 		});
 		this.app.get('/config', this.ConfigCMD.bind(this));
+		// état pour le bandeau de la page de configuration du plugin (temps de réponse, nombre d'accessoires)
+		this.app.get('/ping', (req, res) => {
+			res.json({'result':'ok','uptime':Math.round(process.uptime()),'accessories':Array.isArray(this.accessories) ? this.accessories.length : 0});
+		});
 		this.app.use((err, req, res, _next) => {
 			res.type('json');
 			const msg = err && err.message ? err.message : String(err);
