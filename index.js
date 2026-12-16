@@ -2605,7 +2605,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 						Serv.thermo.chauf.mode_id = splitted[0];
 						props.validValues.push(1);
 					} else {
-						this.log('|warning','Pas de config du mode Chauffage');
+						this.log('|info','Mode Chauffage non configuré : il ne sera pas proposé dans Maison');
 					}
 					if(eqLogic.thermoModes.Clim && eqLogic.thermoModes.Clim != "NOT") {
 						Serv.thermo.clim = {};
@@ -2614,7 +2614,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 						Serv.thermo.clim.mode_id = splitted[0];
 						props.validValues.push(2);
 					} else {
-						this.log('|warning','Pas de config du mode Climatisation');
+						this.log('|info','Mode Climatisation non configuré : il ne sera pas proposé dans Maison');
 					}
 					if(eqLogic.thermoModes.Off && eqLogic.thermoModes.Off != "NOT") {
 						Serv.thermo.off = {};
@@ -2721,7 +2721,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 						Serv.thermoHC.chauf.mode_id = splitted[0];
 						props.validValues.push(1);
 					} else {
-						this.log('|warning','Pas de config du mode Chauffage');
+						this.log('|info','Mode Chauffage non configuré : il ne sera pas proposé dans Maison');
 					}
 					if(eqLogic.thermoModes.Clim && eqLogic.thermoModes.Clim != "NOT") {
 						Serv.thermoHC.clim = {};
@@ -2730,7 +2730,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 						Serv.thermoHC.clim.mode_id = splitted[0];
 						props.validValues.push(2);
 					} else {
-						this.log('|warning','Pas de config du mode Climatisation');
+						this.log('|info','Mode Climatisation non configuré : il ne sera pas proposé dans Maison');
 					}
 					if(eqLogic.thermoModes.Off && eqLogic.thermoModes.Off != "NOT") {
 						Serv.thermoHC.off = {};
@@ -2912,7 +2912,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 						props.validValues.push(Characteristic.SecuritySystemTargetState.STAY_ARM);
 						Serv.hasAlarmModes=true;
 					} else {
-						this.log('|warning','Pas de config du mode Domicile/Présence');
+						this.log('|info','Mode Domicile/Présence non configuré : il ne sera pas proposé dans Maison');
 					}
 					if(eqLogic.alarmModes.SetModeAbsent && eqLogic.alarmModes.SetModeAbsent != "NOT") {
 						Serv.alarm.away = {};
@@ -2922,7 +2922,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 						props.validValues.push(Characteristic.SecuritySystemTargetState.AWAY_ARM);
 						Serv.hasAlarmModes=true;
 					} else {
-						this.log('|warning','Pas de config du mode À distance/Absence');
+						this.log('|info','Mode À distance/Absence non configuré : il ne sera pas proposé dans Maison');
 					}
 					if(eqLogic.alarmModes.SetModeNuit && eqLogic.alarmModes.SetModeNuit != "NOT") {
 						Serv.alarm.night = {};
@@ -2932,7 +2932,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 						props.validValues.push(Characteristic.SecuritySystemTargetState.NIGHT_ARM);
 						Serv.hasAlarmModes=true;
 					} else {
-						this.log('|warning','Pas de config du mode Nuit');
+						this.log('|info','Mode Nuit non configuré : il ne sera pas proposé dans Maison');
 					}
 				}
 				if(this.myPlugin == "homebridge" && !Serv.hasAlarmModes) {
