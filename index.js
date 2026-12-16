@@ -1469,7 +1469,9 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 				Serv.infos={};
 				Serv.infos.Index=cmd.Index;
 				
-				if(eqLogic.customizedValues && cmd.Index.subType=='numeric') {
+				// numérique, ou texte qui contient un nombre (certains plugins créent l'indice en info/autre) : la valeur est lue avec parseInt
+				const indexIsNumber = cmd.Index.subType=='numeric' || (cmd.Index.subType=='string' && cmd.Index.currentValue !== null && cmd.Index.currentValue !== '' && !isNaN(Number(cmd.Index.currentValue)));
+				if(eqLogic.customizedValues && indexIsNumber) {
 					Serv.levelNum=[];	
 					if(eqLogic.customizedValues.EXCELLENT && eqLogic.customizedValues.EXCELLENT != "NOT") {
 						Serv.levelNum[Characteristic.AirQuality.EXCELLENT] = parseInt(eqLogic.customizedValues.EXCELLENT);
@@ -1502,7 +1504,11 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 						Serv.levelNum[Characteristic.AirQuality.POOR]=1000;
 					}
 				} else if(this.myPlugin == "homebridge") {
-					this.log('|warning',"Pas de config numérique des valeurs que qualité d'air");
+					if(!eqLogic.customizedValues) {
+						this.log('|warning',"Pas de seuils configurés pour la qualité d'air (Indice Personnalisable) : renseignez-les sous les commandes de l'équipement dans la configuration de la pièce");
+					} else {
+						this.log('|warning',"La commande de qualité d'air \""+cmd.Index.name+"\" n'est pas un nombre (info/"+cmd.Index.subType+", valeur actuelle : "+cmd.Index.currentValue+") : les seuils sont ignorés");
+					}
 				}
 
 				
