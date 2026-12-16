@@ -1144,8 +1144,20 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 						}
 					}
 				});
-				if(!Serv.actions.on) {this.log('|warning','Pas de type générique "Action/Interrupteur Bouton On"');}
-				if(!Serv.actions.off) {this.log('|warning','Pas de type générique "Action/Interrupteur Bouton Off"');}
+				if(Serv.infos.state.generic_type == 'SWITCH_STATE' && eqLogic.numSwitches>1) {
+					// plusieurs interrupteurs : chaque action est rattachée à son état par son champ Valeur, pas par l'ordre
+					const stateIds = eqServicesCopy.Switch.filter((c) => c.state).map((c) => String(c.state.id));
+					const unlinked = (kind) => eqServicesCopy.Switch.filter((c) => c[kind] && !stateIds.includes(String(c[kind].value || ''))).map((c) => '"' + c[kind].name + '"');
+					['on','off'].forEach((kind) => {
+						if(Serv.actions[kind]) {return;}
+						const label = (kind == 'on' ? 'On' : 'Off');
+						const orphans = unlinked(kind);
+						this.log('|warning','Pas d\'action "Interrupteur Bouton '+label+'" liée à l\'état "'+cmd.state.name+'" : avec plusieurs interrupteurs dans l\'équipement, chaque action On/Off doit avoir son état dans son champ Valeur'+(orphans.length ? ' (action '+label+' sans état : '+orphans.join(', ')+')' : ''));
+					});
+				} else {
+					if(!Serv.actions.on) {this.log('|warning','Pas de type générique "Action/Interrupteur Bouton On"');}
+					if(!Serv.actions.off) {this.log('|warning','Pas de type générique "Action/Interrupteur Bouton Off"');}
+				}
 
 				// add Active, Tampered and Defect Characteristics if needed
 				HBservice=this.createStatusCharact(HBservice,eqServicesCopy);
