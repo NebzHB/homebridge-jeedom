@@ -3076,6 +3076,31 @@ JeedomPlatform.prototype.delAccessory = function(jeedomAccessory,silence=false) 
 	}
 };
 
+// -- warnRenamed
+// -- Desc : the accessory UUID comes from the eqLogic id + its name (or pseudo): a renamed eqLogic gets a new accessory,
+// --        the old one (same eqLogic id, other name) is still in the cache until the garbage collector removes it
+// -- Params --
+// -- jeedomAccessory : new JeedomBridgedAccessory
+// -- Return : nothing
+JeedomPlatform.prototype.warnRenamed = function(jeedomAccessory) {
+	try{
+		const eqLogicId = jeedomAccessory.context && jeedomAccessory.context.eqLogic && String(jeedomAccessory.context.eqLogic.id);
+		if (!eqLogicId) {return;}
+		for (const uuid in this.accessories) {
+			if (!this.accessories.hasOwnProperty(uuid) || uuid === jeedomAccessory.UUID) {continue;}
+			const cached = this.accessories[uuid];
+			if (cached.reviewed || !cached.context || !cached.context.eqLogic || String(cached.context.eqLogic.id) !== eqLogicId) {continue;}
+			const oldName = cached.context.eqLogic.name || cached.displayName;
+			if (!oldName || oldName === jeedomAccessory.name) {continue;}
+			this.log('|warning','Nom changé (« '+oldName+' » → « '+jeedomAccessory.name+' ») : l\'accessoire est recréé, replacez-le dans sa pièce et vérifiez vos automatisations');
+			return;
+		}
+	}
+	catch(e){
+		this.log('debug','│ Vérification du renommage impossible :',e);
+	}
+};
+
 // -- addAccessory
 // -- Desc : adding or updating an Accessory to homebridge and local list
 // -- Params --
@@ -3091,6 +3116,7 @@ JeedomPlatform.prototype.addAccessory = function(jeedomAccessory) {
 		HBAccessory = this.existingAccessory(jeedomAccessory.UUID);
 		if (!HBAccessory) {
 			this.log('│ Nouvel accessoire (' + jeedomAccessory.name + ')');
+			this.warnRenamed(jeedomAccessory);
 			isNewAccessory = true;
 			HBAccessory = new Accessory(jeedomAccessory.name, jeedomAccessory.UUID);
 			jeedomAccessory.initAccessory(HBAccessory);
