@@ -6171,7 +6171,7 @@ function RegisterCustomCharacteristics() {
 		constructor() {
 			super('Consumption', CurrentPowerConsumption.UUID);
 			this.setProps({
-				format: Formats.UINT16,
+				format: Formats.FLOAT, // Eve's power is a float ; UINT16 cut negative power (solar injection) and above 65535 W
 				unit: 'Watts',
 				maxValue: 100000,
 				minValue: -100000,
@@ -6539,7 +6539,7 @@ function RegisterCustomCharacteristics() {
 		constructor() {
 			super('Noise Level', NoiseLevel.UUID);
 			this.setProps({
-				format: Formats.UINT8,
+				format: Formats.UINT16, // maxValue 1000 doesn't fit in UINT8
 				unit: "dB",
 				maxValue: 1000,
 				minValue: 0,
