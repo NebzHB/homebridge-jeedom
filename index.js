@@ -20,6 +20,7 @@ let Access, Accessory, Service, Characteristic, AdaptiveLightingController, UUID
 const fs = require('fs');
 const myLogger = require('./lib/myLogger').myLogger;
 const express = require('express');
+const crypto = require('crypto');
 
 const debug = {};
 debug.DEBUG = 100;
@@ -96,11 +97,29 @@ function JeedomPlatform(logger, config, api) {
 		
 		this.app = express();
 		this.app.set("query parser", "extended");
+		// every route needs the plugin's API key (written in config.json by the Jeedom plugin), sent by Jeedom as Bearer.
+		// The server only listens on 127.0.0.1, the key also protects it from the other programs of the machine. Compared in constant time
+		const daemonApiKey = Buffer.from(config.daemonApiKey || '');
+		let lastRefusedLog = 0;
+		this.app.use((req, res, next) => {
+			const received = Buffer.from((/^Bearer\s+(\S+)$/i.exec(req.get('Authorization') || '') || [])[1] || '');
+			if (daemonApiKey.length && received.length === daemonApiKey.length && crypto.timingSafeEqual(received, daemonApiKey)) {return next();}
+			if (Date.now() - lastRefusedLog > 60 * 1000) { // one line a minute at most
+				lastRefusedLog = Date.now();
+				this.log('warning',"Requête refusée (clé API absente ou invalide) : "+req.method+" "+req.path+" depuis "+req.ip);
+			}
+			res.status(401).json({'result':'ko','msg':'Unauthorized'});
+		});
 		this.app.get('/config', this.ConfigCMD.bind(this));
+		// état pour le bandeau de la page de configuration du plugin (temps de réponse, nombre d'accessoires)
+		this.app.get('/ping', (req, res) => {
+			res.json({'result':'ok','uptime':Math.round(process.uptime()),'accessories':Array.isArray(this.accessories) ? this.accessories.length : 0});
+		});
 		this.app.use((err, req, res, _next) => {
 			res.type('json');
-			console.log('error',err);
-			res.json({'result':'ko','msg':err});
+			const msg = err && err.message ? err.message : String(err);
+			this.log('error','Erreur du serveur de configuration : '+msg);
+			res.json({'result':'ko','msg':msg});
 		});	
 		
 		this.DEV_DEBUG = DEV_DEBUG; // for passing by
@@ -131,9 +150,10 @@ function JeedomPlatform(logger, config, api) {
 				/** Listen **/
 				let port=0;
 				if(fs.existsSync('/homebridge/')) { port=8582; } // if docker, use the port next to homebridge-config-ui
-				this.server = this.app.listen(port, '0.0.0.0', () => {
-					this.log('info',"On écoute les messages sur le port "+this.server.address().port);
-					this.jeedomClient.daemonIsReady(this.server.address().port);
+				// only Jeedom, on the same machine (or the same Docker container), talks to this server
+				this.server = this.app.listen(port, '127.0.0.1', () => {
+					this.log('info',"On écoute les messages de Jeedom sur 127.0.0.1:"+this.server.address().port);
+					this.jeedomClient.daemonIsReady(this.server.address().port).catch((err) => {this.log('warning',"Port du démon non transmis à Jeedom (le changement de niveau de log ne s'appliquera qu'au redémarrage) : "+(err && err.message ? err.message : err));});
 				});
 				this.addAccessories();
 			});
@@ -1124,8 +1144,20 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 						}
 					}
 				});
-				if(!Serv.actions.on) {this.log('|warning','Pas de type générique "Action/Interrupteur Bouton On"');}
-				if(!Serv.actions.off) {this.log('|warning','Pas de type générique "Action/Interrupteur Bouton Off"');}
+				if(Serv.infos.state.generic_type == 'SWITCH_STATE' && eqLogic.numSwitches>1) {
+					// plusieurs interrupteurs : chaque action est rattachée à son état par son champ Valeur, pas par l'ordre
+					const stateIds = eqServicesCopy.Switch.filter((c) => c.state).map((c) => String(c.state.id));
+					const unlinked = (kind) => eqServicesCopy.Switch.filter((c) => c[kind] && !stateIds.includes(String(c[kind].value || ''))).map((c) => '"' + c[kind].name + '"');
+					['on','off'].forEach((kind) => {
+						if(Serv.actions[kind]) {return;}
+						const label = (kind == 'on' ? 'On' : 'Off');
+						const orphans = unlinked(kind);
+						this.log('|warning','Pas d\'action "Interrupteur Bouton '+label+'" liée à l\'état "'+cmd.state.name+'" : avec plusieurs interrupteurs dans l\'équipement, chaque action On/Off doit avoir son état dans son champ Valeur'+(orphans.length ? ' (action '+label+' sans état : '+orphans.join(', ')+')' : ''));
+					});
+				} else {
+					if(!Serv.actions.on) {this.log('|warning','Pas de type générique "Action/Interrupteur Bouton On"');}
+					if(!Serv.actions.off) {this.log('|warning','Pas de type générique "Action/Interrupteur Bouton Off"');}
+				}
 
 				// add Active, Tampered and Defect Characteristics if needed
 				HBservice=this.createStatusCharact(HBservice,eqServicesCopy);
@@ -1449,7 +1481,9 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 				Serv.infos={};
 				Serv.infos.Index=cmd.Index;
 				
-				if(eqLogic.customizedValues && cmd.Index.subType=='numeric') {
+				// numérique, ou texte qui contient un nombre (certains plugins créent l'indice en info/autre) : la valeur est lue avec parseInt
+				const indexIsNumber = cmd.Index.subType=='numeric' || (cmd.Index.subType=='string' && cmd.Index.currentValue !== null && cmd.Index.currentValue !== '' && !isNaN(Number(cmd.Index.currentValue)));
+				if(eqLogic.customizedValues && indexIsNumber) {
 					Serv.levelNum=[];	
 					if(eqLogic.customizedValues.EXCELLENT && eqLogic.customizedValues.EXCELLENT != "NOT") {
 						Serv.levelNum[Characteristic.AirQuality.EXCELLENT] = parseInt(eqLogic.customizedValues.EXCELLENT);
@@ -1482,7 +1516,11 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 						Serv.levelNum[Characteristic.AirQuality.POOR]=1000;
 					}
 				} else if(this.myPlugin == "homebridge") {
-					this.log('|warning',"Pas de config numérique des valeurs que qualité d'air");
+					if(!eqLogic.customizedValues) {
+						this.log('|warning',"Pas de seuils configurés pour la qualité d'air (Indice Personnalisable) : renseignez-les sous les commandes de l'équipement dans la configuration de la pièce");
+					} else {
+						this.log('|warning',"La commande de qualité d'air \""+cmd.Index.name+"\" n'est pas un nombre (info/"+cmd.Index.subType+", valeur actuelle : "+cmd.Index.currentValue+") : les seuils sont ignorés");
+					}
 				}
 
 				
@@ -2567,7 +2605,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 						Serv.thermo.chauf.mode_id = splitted[0];
 						props.validValues.push(1);
 					} else {
-						this.log('|warning','Pas de config du mode Chauffage');
+						this.log('|info','Mode Chauffage non configuré : il ne sera pas proposé dans Maison');
 					}
 					if(eqLogic.thermoModes.Clim && eqLogic.thermoModes.Clim != "NOT") {
 						Serv.thermo.clim = {};
@@ -2576,7 +2614,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 						Serv.thermo.clim.mode_id = splitted[0];
 						props.validValues.push(2);
 					} else {
-						this.log('|warning','Pas de config du mode Climatisation');
+						this.log('|info','Mode Climatisation non configuré : il ne sera pas proposé dans Maison');
 					}
 					if(eqLogic.thermoModes.Off && eqLogic.thermoModes.Off != "NOT") {
 						Serv.thermo.off = {};
@@ -2683,7 +2721,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 						Serv.thermoHC.chauf.mode_id = splitted[0];
 						props.validValues.push(1);
 					} else {
-						this.log('|warning','Pas de config du mode Chauffage');
+						this.log('|info','Mode Chauffage non configuré : il ne sera pas proposé dans Maison');
 					}
 					if(eqLogic.thermoModes.Clim && eqLogic.thermoModes.Clim != "NOT") {
 						Serv.thermoHC.clim = {};
@@ -2692,7 +2730,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 						Serv.thermoHC.clim.mode_id = splitted[0];
 						props.validValues.push(2);
 					} else {
-						this.log('|warning','Pas de config du mode Climatisation');
+						this.log('|info','Mode Climatisation non configuré : il ne sera pas proposé dans Maison');
 					}
 					if(eqLogic.thermoModes.Off && eqLogic.thermoModes.Off != "NOT") {
 						Serv.thermoHC.off = {};
@@ -2874,7 +2912,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 						props.validValues.push(Characteristic.SecuritySystemTargetState.STAY_ARM);
 						Serv.hasAlarmModes=true;
 					} else {
-						this.log('|warning','Pas de config du mode Domicile/Présence');
+						this.log('|info','Mode Domicile/Présence non configuré : il ne sera pas proposé dans Maison');
 					}
 					if(eqLogic.alarmModes.SetModeAbsent && eqLogic.alarmModes.SetModeAbsent != "NOT") {
 						Serv.alarm.away = {};
@@ -2884,7 +2922,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 						props.validValues.push(Characteristic.SecuritySystemTargetState.AWAY_ARM);
 						Serv.hasAlarmModes=true;
 					} else {
-						this.log('|warning','Pas de config du mode À distance/Absence');
+						this.log('|info','Mode À distance/Absence non configuré : il ne sera pas proposé dans Maison');
 					}
 					if(eqLogic.alarmModes.SetModeNuit && eqLogic.alarmModes.SetModeNuit != "NOT") {
 						Serv.alarm.night = {};
@@ -2894,7 +2932,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 						props.validValues.push(Characteristic.SecuritySystemTargetState.NIGHT_ARM);
 						Serv.hasAlarmModes=true;
 					} else {
-						this.log('|warning','Pas de config du mode Nuit');
+						this.log('|info','Mode Nuit non configuré : il ne sera pas proposé dans Maison');
 					}
 				}
 				if(this.myPlugin == "homebridge" && !Serv.hasAlarmModes) {
@@ -3050,6 +3088,31 @@ JeedomPlatform.prototype.delAccessory = function(jeedomAccessory,silence=false) 
 	}
 };
 
+// -- warnRenamed
+// -- Desc : the accessory UUID comes from the eqLogic id + its name (or pseudo): a renamed eqLogic gets a new accessory,
+// --        the old one (same eqLogic id, other name) is still in the cache until the garbage collector removes it
+// -- Params --
+// -- jeedomAccessory : new JeedomBridgedAccessory
+// -- Return : nothing
+JeedomPlatform.prototype.warnRenamed = function(jeedomAccessory) {
+	try{
+		const eqLogicId = jeedomAccessory.context && jeedomAccessory.context.eqLogic && String(jeedomAccessory.context.eqLogic.id);
+		if (!eqLogicId) {return;}
+		for (const uuid in this.accessories) {
+			if (!this.accessories.hasOwnProperty(uuid) || uuid === jeedomAccessory.UUID) {continue;}
+			const cached = this.accessories[uuid];
+			if (cached.reviewed || !cached.context || !cached.context.eqLogic || String(cached.context.eqLogic.id) !== eqLogicId) {continue;}
+			const oldName = cached.context.eqLogic.name || cached.displayName;
+			if (!oldName || oldName === jeedomAccessory.name) {continue;}
+			this.log('|warning','Nom changé (« '+oldName+' » → « '+jeedomAccessory.name+' ») : l\'accessoire est recréé, replacez-le dans sa pièce et vérifiez vos automatisations');
+			return;
+		}
+	}
+	catch(e){
+		this.log('debug','│ Vérification du renommage impossible :',e);
+	}
+};
+
 // -- addAccessory
 // -- Desc : adding or updating an Accessory to homebridge and local list
 // -- Params --
@@ -3065,6 +3128,7 @@ JeedomPlatform.prototype.addAccessory = function(jeedomAccessory) {
 		HBAccessory = this.existingAccessory(jeedomAccessory.UUID);
 		if (!HBAccessory) {
 			this.log('│ Nouvel accessoire (' + jeedomAccessory.name + ')');
+			this.warnRenamed(jeedomAccessory);
 			isNewAccessory = true;
 			HBAccessory = new Accessory(jeedomAccessory.name, jeedomAccessory.UUID);
 			jeedomAccessory.initAccessory(HBAccessory);
@@ -6107,7 +6171,7 @@ function RegisterCustomCharacteristics() {
 		constructor() {
 			super('Consumption', CurrentPowerConsumption.UUID);
 			this.setProps({
-				format: Formats.UINT16,
+				format: Formats.FLOAT, // Eve's power is a float ; UINT16 cut negative power (solar injection) and above 65535 W
 				unit: 'Watts',
 				maxValue: 100000,
 				minValue: -100000,
@@ -6475,7 +6539,7 @@ function RegisterCustomCharacteristics() {
 		constructor() {
 			super('Noise Level', NoiseLevel.UUID);
 			this.setProps({
-				format: Formats.UINT8,
+				format: Formats.UINT16, // maxValue 1000 doesn't fit in UINT8
 				unit: "dB",
 				maxValue: 1000,
 				minValue: 0,
