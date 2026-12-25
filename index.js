@@ -941,6 +941,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 				Serv.eqID = eqLogic.id;
 				Serv.subtype = Serv.subtype || '';
 				Serv.subtype = eqLogic.id + '-' + Serv.cmd_id + '-' + Serv.subtype;
+				if(this.useMatter) {matterAccessories.push(this.matter.buildValveAccessory(eqLogic, Serv, eqLogic.name));}
 				HBservices.push(HBservice);
 			});
 			if(!HBservice) {
@@ -980,6 +981,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 				Serv.eqID = eqLogic.id;
 				Serv.subtype = Serv.subtype || '';
 				Serv.subtype = eqLogic.id + '-' + Serv.cmd_id + '-' + Serv.subtype;
+				if(this.useMatter) {matterAccessories.push(this.matter.buildValveAccessory(eqLogic, Serv, eqLogic.name));}
 				HBservices.push(HBservice);
 			});
 			if(!HBservice) {
@@ -1032,6 +1034,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 				Serv.eqID = eqLogic.id;
 				Serv.subtype = Serv.subtype || '';
 				Serv.subtype = eqLogic.id + '-' + Serv.cmd_id + '-' + Serv.subtype;
+				if(this.useMatter) {matterAccessories.push(this.matter.buildValveAccessory(eqLogic, Serv, eqLogic.name));}
 				HBservices.push(HBservice);
 			});
 			if(!HBservice) {
@@ -6053,6 +6056,8 @@ JeedomPlatform.prototype.pushToMatter = function(subCharact, subService, returnV
 		this.matter.pushPowerState(subService.eqLogic.matterServ, returnValue, logMessage);
 	} else if(subCharact.UUID == Characteristic.TotalPowerConsumption.UUID && subService.eqLogic.matterServ) {
 		this.matter.pushEnergyState(subService.eqLogic.matterServ, logMessage);
+	} else if(subCharact.UUID == Characteristic.Active.UUID && subService.UUID == Service.Valve.UUID) { // state and remaining duration are read again : pushed once
+		this.matter.pushValveState(subService, logMessage);
 	} else if(subCharact.UUID == Characteristic.MotionDetected.UUID) {
 		this.matter.pushMotionState(subService, returnValue, logMessage);
 	} else if(subCharact.UUID == Characteristic.OccupancyDetected.UUID) {
