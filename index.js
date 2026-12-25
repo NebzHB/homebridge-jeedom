@@ -437,7 +437,6 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 		var HBservice = null;	
 		const eqServicesCopy = eqLogic.services;
 		var matterAccessories = [];
-		const powerMonitors = [];
 		this.log('debug','eqLogic > '+JSON.stringify(eqLogic).replace("\n",''));
 		this.log('┌──── ' + this.rooms[eqLogic.object_id] + ' > ' + eqLogic.name +((eqLogic.pseudo)?' > pseudo: '+eqLogic.pseudo:'')+ ' (' + eqLogic.id + ')');
 		eqLogic.origName=eqLogic.name;
@@ -1259,6 +1258,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 				HBservice = null;
 			}
 		}	
+		const powerMonitors = [];
 		if (eqLogic.services.power) {
 			eqLogic.services.power.forEach((cmd) => {
 				if (!cmd.power) {return;}
