@@ -127,6 +127,7 @@ function JeedomPlatform(logger, config, api) {
 		this.jeedomClient = require('./lib/jeedom-api').createClient(config.url, config.apikey, this, config.myPlugin);
 		this.rooms = {};
 		this.updateSubscriptions = [];
+		this.countAside = 0; // equipments left aside, see setAside
 		
 		this.lastPoll = 0;
 		this.pollingUpdateRunning = false;
@@ -264,7 +265,7 @@ JeedomPlatform.prototype.JeedomScenarios2HomeKitAccessories = function(scenarios
 				return aC.localeCompare(bC);
 			});
 
-			scenarios.map((scenario) => {
+			const createScenario = (scenario) => {
 				if (scenario.isActive == '1' &&
 					scenario.object_id != null && 
 					scenario.sendToHomebridge == '1') {
@@ -328,6 +329,17 @@ JeedomPlatform.prototype.JeedomScenarios2HomeKitAccessories = function(scenarios
 					this.log('└─────────');
 				}
 				
+			};
+			scenarios.forEach((scenario) => {
+				const nbMatter = matterAccessories.length;
+				try {
+					createScenario(scenario);
+				}
+				catch(e) {
+					matterAccessories.length = nbMatter;
+					this.log('└─────────'); // before the error : the plugin gives what is in a block to the equipment having this id
+					this.setAside(scenario, e);
+				}
 			});
 			if (this.useMatter && matterAccessories.length) {this.matter.registerAccessories(matterAccessories);}
 
@@ -354,7 +366,7 @@ JeedomPlatform.prototype.JeedomDevices2HomeKitAccessories = function(devices) {
 				return aC.localeCompare(bC);
 			});
 			
-			devices.map((device) => {
+			const createDevice = (device) => {
 				if (// device.isVisible == '1' && 
 					device.isEnable == '1' &&
 					device.object_id != null && 
@@ -379,6 +391,15 @@ JeedomPlatform.prototype.JeedomDevices2HomeKitAccessories = function(devices) {
 					this.log('└─────────');
 				}
 				
+			};
+			devices.forEach((device) => {
+				try {
+					createDevice(device);
+				}
+				catch(e) {
+					this.setAside(device, e);
+					this.log('└─────────');
+				}
 			});
 		}
 		let countA=0;
@@ -397,7 +418,7 @@ JeedomPlatform.prototype.JeedomDevices2HomeKitAccessories = function(devices) {
 						this.log('│ │ Supprimé du cache !');
 						this.log('│ └─────────');
 						hasDeleted=true;
-					}else if(this.accessories[a].reviewed && 
+					}else if(this.accessories[a].reviewed && !this.accessories[a].aside && 
 						this.accessories[a].displayName) {countA++;}
 				}
 			}
@@ -410,6 +431,7 @@ JeedomPlatform.prototype.JeedomDevices2HomeKitAccessories = function(devices) {
 			this.log('error','!!! ERREUR DETECTÉE, ON QUITTE HOMEBRIDGE !!!');
 			process.exit(1);
 		}
+		if(this.countAside) {this.log('error',this.countAside+' équipement'+(this.countAside>1 ? 's' : '')+' laissé'+(this.countAside>1 ? 's' : '')+' de côté à cause d\'une erreur à la création, affichée en rouge dans la fenêtre de la pièce (plugin Homebridge)');}
 		const endLog = '--== Homebridge est démarré et a intégré '+countA+' accessoire'+ (countA>1 ? 's' : '') +' ! ==--';
 		this.log(endLog);
 		if(countA >= 150) {this.log('error','!!! ATTENTION !!! Vous avez '+countA+' accessoires + Jeedom et HomeKit en supporte 150 max au total !!');}
@@ -430,9 +452,11 @@ JeedomPlatform.prototype.JeedomDevices2HomeKitAccessories = function(devices) {
 // -- device : eqLogics from jeedom (and cmd's)
 // -- Return : nothing
 JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
-	const eqLogic = this.jeedomClient.ParseGenericType(device);
+	let eqLogic = device;
+	let opened = false; // its block in the creation log
 	var createdAccessory;
 	try {
+		eqLogic = this.jeedomClient.ParseGenericType(device);
 		var HBservices = [];
 		var HBservice = null;	
 		const eqServicesCopy = eqLogic.services;
@@ -440,6 +464,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 		const matterButtons = []; // buttons of the equipment, grouped in one Matter accessory
 		this.log('debug','eqLogic > '+JSON.stringify(eqLogic).replace("\n",''));
 		this.log('┌──── ' + this.rooms[eqLogic.object_id] + ' > ' + eqLogic.name +((eqLogic.pseudo)?' > pseudo: '+eqLogic.pseudo:'')+ ' (' + eqLogic.id + ')');
+		opened = true;
 		eqLogic.origName=eqLogic.name;
 		if(eqLogic.pseudo) {
 			eqLogic.name = eqLogic.pseudo;
@@ -3009,12 +3034,43 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 		this.log('└─────────');
 	}
 	catch(e){
-		this.log('error','Erreur de la fonction AccessoireCreateHomebridge :',e);
-		console.error(e.stack);
-		this.api.unregisterPlatformAccessories('homebridge-jeedom', 'Jeedom', [this.existingAccessory(createdAccessory.UUID,true)]);
-		hasError=true;
+		if(!opened) {this.log('┌──── ' + this.rooms[eqLogic.object_id] + ' > ' + eqLogic.name + ' (' + eqLogic.id + ')');}
+		this.setAside(eqLogic, e);
+		this.log('└─────────');
 	}		
 };
+
+// -- setAside
+// -- Desc : an equipment (or scenario) whose creation fails is left aside, without stopping the others. The error is told in its block of the creation log : the plugin shows it in red.
+// --        If it was already in Home, its accessory is kept without answer : its room and automations are still there once the error is fixed
+// -- Params --
+// -- eqLogic : the jeedom eqLogic or scenario
+// -- error : the error met
+// -- Return : nothing
+JeedomPlatform.prototype.setAside = function(eqLogic, error) {
+	this.countAside++;
+	this.log('|error','Erreur à la création de "'+eqLogic.name+'", laissé de côté : '+(error && error.message ? error.message : error));
+	if(error && error.stack) {console.error(error.stack);}
+	const accessory = this.accessories[UUIDGen.generate(eqLogic.id + (eqLogic.pseudo || eqLogic.name))];
+	if(!accessory) {return;}
+	this.log('|info','Déjà dans Maison : il y reste, sans réponse, jusqu\'à la correction');
+	const noResponse = () => {throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);};
+	for(const service of servicesOf(accessory)) {
+		for(const characteristic of service.characteristics) {
+			if(characteristic.props.perms.includes(Perms.PAIRED_READ)) {characteristic.onGet(noResponse);}
+			if(characteristic.props.perms.includes(Perms.PAIRED_WRITE)) {characteristic.onSet(noResponse);}
+		}
+	}
+	if(this.useMatter) {this.matter.keepCached(accessory);}
+	accessory.reviewed = true; // not for the RAMASSE-MIETTES
+	accessory.aside = true;
+};
+
+// -- servicesOf
+// -- Desc : the services of an accessory, without the one describing it
+function servicesOf(accessory) {
+	return accessory.services.filter((service) => service.UUID !== Service.AccessoryInformation.UUID);
+}
 
 JeedomPlatform.prototype.adaptiveLightingSupport = function() {
 	if(this.adaptiveEnabled) {
@@ -3070,29 +3126,22 @@ JeedomPlatform.prototype.createStatusCharact = function(HBservice,services) {
 // -- HBservices : translated homebridge services
 // -- eqLogic : the jeedom eqLogic
 JeedomPlatform.prototype.createAccessory = function(HBservices, eqLogic) {
-	try{
-		
-		const accessory = new JeedomBridgedAccessory(HBservices);
-		accessory.platform = this;
-		accessory.log = this.log;
-		accessory.name = eqLogic.name;
+	
+	const accessory = new JeedomBridgedAccessory(HBservices);
+	accessory.platform = this;
+	accessory.log = this.log;
+	accessory.name = eqLogic.name;
 
-		accessory.UUID = UUIDGen.generate(eqLogic.id + accessory.name);
-		accessory.context = {};
-		accessory.context.uniqueSeed = eqLogic.id + accessory.name;
-		accessory.context.eqLogic = eqLogic;
-		
-		accessory.model = ((eqLogic.eqType_name == "jeelink" && eqLogic.real_eqType) ? eqLogic.eqType_name+':'+eqLogic.real_eqType : eqLogic.eqType_name);
-		accessory.manufacturer = this.rooms[eqLogic.object_id] +'>'+eqLogic.origName+((eqLogic.pseudo)?' ('+accessory.name+')':'');
-		accessory.serialNumber = '<'+eqLogic.id+(eqLogic.logicalId && typeof eqLogic.logicalId === 'string' ? '-'+eqLogic.logicalId.replace(/\//g,'\\') : '')+'-'+this.config.name+'>';
-		accessory.services_add = HBservices;
-		return accessory;
-	}
-	catch(e){
-		this.log('error','│ Erreur de la fonction createAccessory :',e);
-		console.error(e.stack);
-		hasError=true;
-	}
+	accessory.UUID = UUIDGen.generate(eqLogic.id + accessory.name);
+	accessory.context = {};
+	accessory.context.uniqueSeed = eqLogic.id + accessory.name;
+	accessory.context.eqLogic = eqLogic;
+	
+	accessory.model = ((eqLogic.eqType_name == "jeelink" && eqLogic.real_eqType) ? eqLogic.eqType_name+':'+eqLogic.real_eqType : eqLogic.eqType_name);
+	accessory.manufacturer = this.rooms[eqLogic.object_id] +'>'+eqLogic.origName+((eqLogic.pseudo)?' ('+accessory.name+')':'');
+	accessory.serialNumber = '<'+eqLogic.id+(eqLogic.logicalId && typeof eqLogic.logicalId === 'string' ? '-'+eqLogic.logicalId.replace(/\//g,'\\') : '')+'-'+this.config.name+'>';
+	accessory.services_add = HBservices;
+	return accessory;
 };
 
 // -- delAccessory
@@ -3122,12 +3171,8 @@ JeedomPlatform.prototype.delAccessory = function(jeedomAccessory,silence=false) 
 		}
 	}
 	catch(e){
-		this.log('error','│ Erreur de la fonction delAccessory :',e);
+		this.log('|error','Suppression impossible : '+(e && e.message ? e.message : e));
 		console.error(e.stack);
-		// force to unregister the accessory before quitting (avoid cache or persist corruption)
-		this.api.unregisterPlatformAccessories('homebridge-jeedom', 'Jeedom', [existingAccessory]);
-		if(this.useMatter) {this.matter.unregisterForAccessory(existingAccessory);}
-		hasError=true;
 	}
 };
 
@@ -3162,10 +3207,9 @@ JeedomPlatform.prototype.warnRenamed = function(jeedomAccessory) {
 // -- jeedomAccessory : JeedomBridgedAccessory to add
 // -- Return : nothing
 JeedomPlatform.prototype.addAccessory = function(jeedomAccessory) {
-	let HBAccessory;
+	let HBAccessory, cachedServices;
+	let isNewAccessory = false;
 	try{
-		if (!jeedomAccessory) {return;}
-		let isNewAccessory = false;
 		const services2Add = jeedomAccessory.services_add;
 		this.log('|debug'," Vérification d'existance de l'accessoire dans le cache Homebridge...");
 		HBAccessory = this.existingAccessory(jeedomAccessory.UUID);
@@ -3194,6 +3238,7 @@ JeedomPlatform.prototype.addAccessory = function(jeedomAccessory) {
 		}
 		
 		if(!isNewAccessory) {
+			cachedServices = servicesOf(HBAccessory);
 			const cachedValues=jeedomAccessory.delServices(HBAccessory);
 			jeedomAccessory.addServices(HBAccessory,services2Add,cachedValues);
 		}
@@ -3238,11 +3283,16 @@ JeedomPlatform.prototype.addAccessory = function(jeedomAccessory) {
 		HBAccessory.reviewed = true;
 	}
 	catch(e){
-		this.log('error','│ Erreur de la fonction addAccessory :',e);
-		console.error(e.stack);
-		// unregister the accessory before quitting (avoid cache or persist corruption)
-		this.api.unregisterPlatformAccessories('homebridge-jeedom', 'Jeedom', [HBAccessory]);
-		hasError=true;
+		// half built : a new one is forgotten, one from the cache gets its services back
+		const halfBuilt = HBAccessory ? servicesOf(HBAccessory) : [];
+		this.updateSubscriptions = this.updateSubscriptions.filter((subscription) => !halfBuilt.includes(subscription.service));
+		if (isNewAccessory) {
+			delete this.accessories[jeedomAccessory.UUID];
+		} else if (cachedServices) {
+			halfBuilt.forEach((service) => {HBAccessory.removeService(service);});
+			cachedServices.forEach((service) => {HBAccessory.addService(service);});
+		}
+		throw e; // told by setAside
 	}
 };
 
@@ -3253,21 +3303,14 @@ JeedomPlatform.prototype.addAccessory = function(jeedomAccessory) {
 // -- silence : flag for logging or not
 // -- Return : nothing
 JeedomPlatform.prototype.existingAccessory = function(UUID,silence=false) {
-	try{
-		for (const key of Object.keys(this.accessories)) {
-			if (this.accessories[key].UUID == UUID) {
-				if(!silence) {this.log('|debug',' Accessoire déjà existant dans le cache Homebridge');}
-				return this.accessories[key];
-			}
+	for (const key of Object.keys(this.accessories)) {
+		if (this.accessories[key].UUID == UUID) {
+			if(!silence) {this.log('|debug',' Accessoire déjà existant dans le cache Homebridge');}
+			return this.accessories[key];
 		}
-		if(!silence) {this.log('|debug',' Accessoire non existant dans le cache Homebridge');}
-		return null;
 	}
-	catch(e){
-		this.log('error','│ Erreur de la fonction existingAccessory :',e);	
-		console.error(e.stack);
-		hasError=true;
-	}
+	if(!silence) {this.log('|debug',' Accessoire non existant dans le cache Homebridge');}
+	return null;
 };
 
 // -- configureAccessory
@@ -3314,41 +3357,34 @@ JeedomPlatform.prototype.configureAccessory = function(accessory) {
 // -- service : service of the characteristic
 // -- Return : nothing
 JeedomPlatform.prototype.bindCharacteristicEvents = function(characteristic, service) {
-	try{
-		/* if (characteristic.UUID != Characteristic.PositionState.UUID) { */this.updateSubscriptions.push({service, characteristic});// }
-		if (characteristic.props.perms.includes(Perms.PAIRED_WRITE)) {
-			characteristic.onSet((value, context) => {
-				if (context !== 'fromJeedom' && context !== 'fromSetValue') { // from Homekit
-					this.log('info','[Commande d\'Homekit]','Nom:'+characteristic.displayName+'('+characteristic.UUID+'):'+characteristic.value+'->'+value,'\t\t\t\t\t|||characteristic:'+JSON.stringify(characteristic));
-					this.setAccessoryValue(value,characteristic,service);
-				} else {
-					this.log('info','[Commande de Jeedom]','Nom:'+characteristic.displayName+'('+characteristic.UUID+'):'+value,'\t\t\t\t\t|||context:'+JSON.stringify(context),'characteristic:'+JSON.stringify(characteristic));
-				}
-			});
-		}
-		characteristic.onGet(() => {
-			let returnValue = this.getAccessoryValue(characteristic, service);
-			if(returnValue !== undefined && returnValue !== 'no_response') {
-				returnValue = sanitizeValue(returnValue,characteristic);
-				this.log('info','[Demande d\'Homekit]','Nom:'+service.displayName+'>'+characteristic.displayName+'='+characteristic.value,'('+returnValue+')','\t\t\t\t\t|||characteristic:'+JSON.stringify(characteristic));
-				return returnValue;
-			} else if(returnValue === 'no_response') {
-				throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+	/* if (characteristic.UUID != Characteristic.PositionState.UUID) { */this.updateSubscriptions.push({service, characteristic});// }
+	if (characteristic.props.perms.includes(Perms.PAIRED_WRITE)) {
+		characteristic.onSet((value, context) => {
+			if (context !== 'fromJeedom' && context !== 'fromSetValue') { // from Homekit
+				this.log('info','[Commande d\'Homekit]','Nom:'+characteristic.displayName+'('+characteristic.UUID+'):'+characteristic.value+'->'+value,'\t\t\t\t\t|||characteristic:'+JSON.stringify(characteristic));
+				this.setAccessoryValue(value,characteristic,service);
 			} else {
-				return null;
+				this.log('info','[Commande de Jeedom]','Nom:'+characteristic.displayName+'('+characteristic.UUID+'):'+value,'\t\t\t\t\t|||context:'+JSON.stringify(context),'characteristic:'+JSON.stringify(characteristic));
 			}
 		});
-		
-		if (this.fakegato) {
-			characteristic.on('change', (_callback) => {
-				this.changeAccessoryValue(characteristic, service);
-			});
-		}
 	}
-	catch(e){
-		this.log('error','Erreur de la fonction bindCharacteristicEvents :',e);
-		console.error(e.stack);
-		hasError=true;
+	characteristic.onGet(() => {
+		let returnValue = this.getAccessoryValue(characteristic, service);
+		if(returnValue !== undefined && returnValue !== 'no_response') {
+			returnValue = sanitizeValue(returnValue,characteristic);
+			this.log('info','[Demande d\'Homekit]','Nom:'+service.displayName+'>'+characteristic.displayName+'='+characteristic.value,'('+returnValue+')','\t\t\t\t\t|||characteristic:'+JSON.stringify(characteristic));
+			return returnValue;
+		} else if(returnValue === 'no_response') {
+			throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+		} else {
+			return null;
+		}
+	});
+	
+	if (this.fakegato) {
+		characteristic.on('change', (_callback) => {
+			this.changeAccessoryValue(characteristic, service);
+		});
 	}
 };
 
@@ -6829,43 +6865,35 @@ JeedomBridgedAccessory.prototype.initAccessory = function(newAccessory) {
 // -- Return : nothing
 JeedomBridgedAccessory.prototype.addServices = function(newAccessory,services,cachedValues) {
 	let service;
-	try {
-		let cachedValue, characteristic;
-		for (var s = 0; s < services.length; s++) {
-			service = services[s];
-			
-			if(!newAccessory.getService(service.controlService)){// not exist ?
-				this.log('|debug',' Ajout service :'+service.controlService.displayName+' subtype:'+service.controlService.subtype+' cmd_id:'+service.controlService.cmd_id+' UUID:'+service.controlService.UUID);
-				newAccessory.addService(service.controlService);
-				for (var i = 0; i < service.characteristics.length; i++) {
-					characteristic = service.controlService.getCharacteristic(service.characteristics[i]);
-					
-					cachedValue = cachedValues[service.controlService.subtype+characteristic.displayName];
-					if(cachedValue != undefined && cachedValue != null){
-						characteristic.updateValue(sanitizeValue(cachedValue,characteristic), undefined, 'fromCache');
-					}
-
-					if (characteristic.UUID && characteristic.UUID == Characteristic.CurrentAmbientLightLevel.UUID) {
-						characteristic.props.minValue = 0;
-					}
-					if (characteristic.UUID && characteristic.UUID == Characteristic.CurrentTemperature.UUID) {
-						characteristic.props.maxValue = 300;
-						characteristic.props.minValue = -50;
-						characteristic.props.minStep = 0.01;
-					}
-					this.platform.bindCharacteristicEvents(characteristic, service.controlService);
-					this.log('|debug','    Caractéristique :'+characteristic.displayName+' valeur initiale:'+characteristic.value);
+	let cachedValue, characteristic;
+	for (var s = 0; s < services.length; s++) {
+		service = services[s];
+		
+		if(!newAccessory.getService(service.controlService)){// not exist ?
+			this.log('|debug',' Ajout service :'+service.controlService.displayName+' subtype:'+service.controlService.subtype+' cmd_id:'+service.controlService.cmd_id+' UUID:'+service.controlService.UUID);
+			newAccessory.addService(service.controlService);
+			for (var i = 0; i < service.characteristics.length; i++) {
+				characteristic = service.controlService.getCharacteristic(service.characteristics[i]);
+				
+				cachedValue = cachedValues[service.controlService.subtype+characteristic.displayName];
+				if(cachedValue != undefined && cachedValue != null){
+					characteristic.updateValue(sanitizeValue(cachedValue,characteristic), undefined, 'fromCache');
 				}
-			} else {
-				this.log('debug','On essaye d\'ajouter un service mais il existe déjà : ',service.controlService);
+
+				if (characteristic.UUID && characteristic.UUID == Characteristic.CurrentAmbientLightLevel.UUID) {
+					characteristic.props.minValue = 0;
+				}
+				if (characteristic.UUID && characteristic.UUID == Characteristic.CurrentTemperature.UUID) {
+					characteristic.props.maxValue = 300;
+					characteristic.props.minValue = -50;
+					characteristic.props.minStep = 0.01;
+				}
+				this.platform.bindCharacteristicEvents(characteristic, service.controlService);
+				this.log('|debug','    Caractéristique :'+characteristic.displayName+' valeur initiale:'+characteristic.value);
 			}
+		} else {
+			this.log('debug','On essaye d\'ajouter un service mais il existe déjà : ',service.controlService);
 		}
-	}
-	catch(e){
-		this.log('error','Erreur de la fonction addServices :',e,JSON.stringify(service.controlService));
-		console.error(e.stack);
-		this.api.unregisterPlatformAccessories('homebridge-jeedom', 'Jeedom', [newAccessory]);
-		hasError=true;
 	}
 };
 
@@ -6876,27 +6904,19 @@ JeedomBridgedAccessory.prototype.addServices = function(newAccessory,services,ca
 // -- Return : nothing
 JeedomBridgedAccessory.prototype.delServices = function(accessory) {
 	let service;
-	try {
-		const cachedValues = [];
-		const serviceList = accessory.services.filter((svc) => svc.UUID !== Service.AccessoryInformation.UUID);
+	const cachedValues = [];
+	const serviceList = accessory.services.filter((svc) => svc.UUID !== Service.AccessoryInformation.UUID);
 	
-		serviceList.forEach((svc) => {
-			service=svc;
-			this.log('|debug', ' Suppression service :' + service.displayName + ' subtype:' + service.subtype + ' UUID:' + service.UUID);
-			service.characteristics.forEach((c) => {
-				this.log('|debug', '    Caractéristique :' + c.displayName + ' valeur cache:' + c.value);
-				cachedValues[service.subtype + c.displayName] = c.value;
-			});
-			accessory.removeService(service);
+	serviceList.forEach((svc) => {
+		service=svc;
+		this.log('|debug', ' Suppression service :' + service.displayName + ' subtype:' + service.subtype + ' UUID:' + service.UUID);
+		service.characteristics.forEach((c) => {
+			this.log('|debug', '    Caractéristique :' + c.displayName + ' valeur cache:' + c.value);
+			cachedValues[service.subtype + c.displayName] = c.value;
 		});
-		return cachedValues;
-	}
-	catch(e){
-		this.log('error','Erreur de la fonction delServices :',e,JSON.stringify(service));
-		console.error(e.stack);
-		this.api.unregisterPlatformAccessories('homebridge-jeedom', 'Jeedom', [accessory]);
-		hasError=true;
-	}
+		accessory.removeService(service);
+	});
+	return cachedValues;
 };
 
 // calculate the tolerance (in percentage) on a cover/flap position vs its target, to consider it "arrived" (handles motor drift)
