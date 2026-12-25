@@ -2181,6 +2181,10 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 				if (!cmd.eventType) {return;}
 				let buttonSingle,buttonDouble,buttonLong;
 				
+				if(!cmd.eventType.customizedValues) { // never saved in the plugin : same values as the ones its window shows by default
+					cmd.eventType.customizedValues = {'SINGLE':'0','DOUBLE':'1','LONG':'2'};
+					this.log('|info','Valeurs du bouton pas encore enregistrées, utilisation des valeurs par défaut : 0 = simple, 1 = double, 2 = long');
+				}
 				if(cmd.eventType.customizedValues.SINGLE) {
 					buttonSingle = cmd.eventType.customizedValues.SINGLE.split(';');
 				} else {
@@ -2202,6 +2206,10 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 				
 					for(let b = 0;b<maxValues;b++) {
 						const numButton = b+1;
+						if(buttonSingle[b].trim() == '' && buttonDouble[b].trim() == '' && buttonLong[b].trim() == '') { // HomeKit refuses a button without any event
+							this.log('|warning','Aucune valeur pour le bouton '+numButton+' : il est ignoré');
+							continue;
+						}
 						HBservice = {
 							controlService : new Service.StatelessProgrammableSwitch(eqLogic.name+' '+numButton),
 							characteristics : [Characteristic.ProgrammableSwitchEvent, Characteristic.ServiceLabelIndex],
@@ -5199,19 +5207,17 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 						}
 					}
 				} else if (service.type == 'Mono') {
-					for (const cmd of cmdList) {
-						if (cmd.generic_type == 'SWITCH_STATELESS_SINGLE' && cmd.id == service.infos.Single.id) {
-							returnValue = Characteristic.ProgrammableSwitchEvent.SINGLE_PRESS; // 0
-							break;
-						} else if (cmd.generic_type == 'SWITCH_STATELESS_DOUBLE' && cmd.id == service.infos.Double.id) {
-							returnValue = Characteristic.ProgrammableSwitchEvent.DOUBLE_PRESS; // 1
-							break;
-						} else if (cmd.generic_type == 'SWITCH_STATELESS_LONG' && cmd.id == service.infos.Long.id) {
-							returnValue = Characteristic.ProgrammableSwitchEvent.LONG_PRESS; // 2
-							break;
-						}
+					// one info per kind of press : the one that changed tells which press it is (without it, nothing was pressed)
+					returnValue = undefined;
+					if (info && info.generic_type == 'SWITCH_STATELESS_SINGLE') {
+						returnValue = Characteristic.ProgrammableSwitchEvent.SINGLE_PRESS; // 0
+					} else if (info && info.generic_type == 'SWITCH_STATELESS_DOUBLE') {
+						returnValue = Characteristic.ProgrammableSwitchEvent.DOUBLE_PRESS; // 1
+					} else if (info && info.generic_type == 'SWITCH_STATELESS_LONG') {
+						returnValue = Characteristic.ProgrammableSwitchEvent.LONG_PRESS; // 2
 					}
 				} else if (service.type == 'Doorbell') {
+					returnValue = undefined; // not pressed : 0 is a press
 					for (const cmd of cmdList) {
 						if (cmd.generic_type == 'DOORBELL_STATE' && cmd.id == service.infos.Single.id) {
 							// Only report SINGLE_PRESS when doorbell value is 1 (pressed)
