@@ -3797,7 +3797,10 @@ JeedomPlatform.prototype.setAccessoryValue = function(value, characteristic, ser
 				this.syncColorCharacteristics(rgb, service);
 			break;
 			case Characteristic.Brightness.UUID : {
+				// l'état des lampes venant de Jeedom est ignoré pendant le réglage, jusqu'à 0,9 s après le dernier (même temps que la temporisation de la commande)
 				this.settingLight=true;
+				clearTimeout(this.settingLightTimer);
+				this.settingLightTimer = setTimeout(() => {this.settingLight=false;},900);
 				const maxJeedom = parseInt(service.maxBright) || 100;
 				value = parseInt(value);
 				const oldValue=value;
@@ -5969,11 +5972,10 @@ JeedomPlatform.prototype.command = function(action, value, service) {
 				if(err && err.stack) { console.error(err.stack); }
 			});
 		} else if(needToTemporize) {
-			// une temporisation par consigne pour le thermostat HC : une scène règle les deux en même temps
-			const temporizator = (action == 'setTargetLevelC') ? 'temporizatorC' : 'temporizator';
-			if(service[temporizator]) {clearTimeout(service[temporizator]);}
-			service[temporizator] = setTimeout(() => {
-				if(cmdFound=="LIGHT_SLIDER") {this.settingLight=false;}
+			// une temporisation par réglage : une scène en change plusieurs en même temps (luminosité et température de couleur, les deux consignes d'un thermostat HC, les deux inclinaisons d'un volet)
+			service.temporizators ??= {};
+			clearTimeout(service.temporizators[action]);
+			service.temporizators[action] = setTimeout(() => {
 				if(cmdFound=="FAN_SLIDER" || cmdFound=="FAN_SPEED") {this.settingFan=false;}
 				
 				this.jeedomClient.executeDeviceAction(cmdId, action, value).then((response) => {
