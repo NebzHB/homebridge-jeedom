@@ -703,6 +703,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 				Serv.eqID = eqLogic.id;
 				Serv.subtype = Serv.subtype || '';
 				Serv.subtype = eqLogic.id + '-' + Serv.cmd_id + '-' + Serv.subtype;
+				if(this.useMatter) {matterAccessories.push(this.matter.buildCoveringAccessory(eqLogic, Serv, eqLogic.name));}
 
 				HBservices.push(HBservice);
 			});
@@ -6049,6 +6050,8 @@ JeedomPlatform.prototype.pushToMatter = function(subCharact, subService, returnV
 		if(infoFound && infoFound.generic_type == 'LIGHT_COLOR_TEMP') {this.matter.pushLightCtState(subService, returnValue, logMessage);}
 	} else if(subCharact.UUID == Characteristic.Hue.UUID) { // a color change updates Hue and Saturation : pushed once, from Hue (both are read again)
 		if(infoFound && infoFound.generic_type == 'LIGHT_COLOR') {this.matter.pushLightColorState(subService, logMessage);}
+	} else if(subCharact.UUID == Characteristic.PositionState.UUID && subService.UUID == Service.WindowCovering.UUID) { // the last of the position characteristics : pushed once, all read again
+		this.matter.pushCoveringState(subService, logMessage);
 	} else if(subCharact.UUID == Characteristic.CurrentPowerConsumption.UUID && subService.eqLogic.matterServ) {
 		this.matter.pushPowerState(subService.eqLogic.matterServ, returnValue, logMessage);
 	} else if(subCharact.UUID == Characteristic.TotalPowerConsumption.UUID && subService.eqLogic.matterServ) {
