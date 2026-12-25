@@ -32,6 +32,7 @@ let hasError = false;
 let DEV_DEBUG=false;
 const GenericAssociated = ['GENERIC_INFO','SHOCK','RAIN_CURRENT','RAIN_TOTAL','WIND_SPEED','WIND_DIRECTION','MODE_STATE'];
 const CO_ALARM_THRESHOLD_PPM = 50; // sans commande CO Alarme, l'alarme CO est déduite du niveau en ppm (premier seuil d'alarme de la norme EN 50291)
+const HISTORY_MAX_LINES = 1000;
 const PushButtonAssociated = ['PUSH_BUTTON','CAMERA_UP','CAMERA_DOWN','CAMERA_LEFT','CAMERA_RIGHT','CAMERA_ZOOM','CAMERA_DEZOOM','CAMERA_PRESET','FLAP_UP','FLAP_DOWN','FLAP_STOP'];
 
 module.exports = function(homebridge) {
@@ -71,6 +72,8 @@ function JeedomPlatform(logger, config, api) {
 		if (!fs.existsSync(logPath)) {
 			logPath = '/tmp/';
 		}
+		this.historyFile = logPath+'homebridge_historique';
+		this.history = []; // accessories added to / removed from HomeKit during this start, see writeHistory
 		this.log = myLogger.createMyLogger(this.debugLevel,logger,logPath);
 		this.log('debugLevel:'+this.debugLevel);
 		this.myPlugin = config.myPlugin;
@@ -228,6 +231,9 @@ JeedomPlatform.prototype.addAccessories = function() {
 						throw new Error("Liste des pièces vide ou invalide, vérifiez que vous avez bien coché au moins une pièce à envoyer à homebridge !");
 					}
 
+					this.emptyCache = Object.keys(this.accessories).length === 0;
+					this.sources = {devices: Array.isArray(model.eqLogics) ? model.eqLogics : [], scenarios: Array.isArray(model.scenarios) ? model.scenarios : []}; // see goneReason
+
 					this.log('Enumération des scénarios Jeedom...');
 					this.JeedomScenarios2HomeKitAccessories(model.scenarios);
 					
@@ -324,7 +330,8 @@ JeedomPlatform.prototype.JeedomScenarios2HomeKitAccessories = function(scenarios
 					scenario.logicalId = "";
 					
 					this.delAccessory(
-						this.createAccessory([], scenario) // create a cached lookalike object for unregistering it
+						this.createAccessory([], scenario), // create a cached lookalike object for unregistering it
+						false, notSentReason(scenario)
 					);
 					this.log('└─────────');
 				}
@@ -386,7 +393,8 @@ JeedomPlatform.prototype.JeedomDevices2HomeKitAccessories = function(devices) {
 					this.log(Messg);
 
 					this.delAccessory(
-						this.createAccessory([], device) // create a cached lookalike object for unregistering it
+						this.createAccessory([], device), // create a cached lookalike object for unregistering it
+						false, notSentReason(device)
 					);
 					this.log('└─────────');
 				}
@@ -414,7 +422,7 @@ JeedomPlatform.prototype.JeedomDevices2HomeKitAccessories = function(devices) {
 					if(!this.accessories[a].reviewed && 
 						this.accessories[a].displayName) {
 						this.log('│ ┌──── Trouvé: '+this.accessories[a].displayName);
-						this.delAccessory(this.accessories[a],true);
+						this.delAccessory(this.accessories[a],true,this.goneReason(this.accessories[a]));
 						this.log('│ │ Supprimé du cache !');
 						this.log('│ └─────────');
 						hasDeleted=true;
@@ -425,9 +433,11 @@ JeedomPlatform.prototype.JeedomDevices2HomeKitAccessories = function(devices) {
 			if(!hasDeleted) {this.log('│ Rien à supprimer');}
 			if(this.useMatter) {this.matter.sweepStaleCached();} // Matter accessories restored from the Matter cache but not built this run
 			this.log('└────────────────────────');
+			this.writeHistory();
 		}
 		else
 		{
+			this.writeHistory();
 			this.log('error','!!! ERREUR DETECTÉE, ON QUITTE HOMEBRIDGE !!!');
 			process.exit(1);
 		}
@@ -3029,7 +3039,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 		{
 			this.log('│ Accessoire sans Type Générique d\'Etat');
 			createdAccessory = this.createAccessory([], eqLogic); // create a cached lookalike object for unregistering it
-			this.delAccessory(createdAccessory);
+			this.delAccessory(createdAccessory, false, 'plus de type générique utilisable');
 		}
 		this.log('└─────────');
 	}
@@ -3150,7 +3160,7 @@ JeedomPlatform.prototype.createAccessory = function(HBservices, eqLogic) {
 // -- jeedomAccessory : JeedomBridgedAccessory to delete
 // -- silence : flag for logging or not
 // -- Return : nothing
-JeedomPlatform.prototype.delAccessory = function(jeedomAccessory,silence=false) {
+JeedomPlatform.prototype.delAccessory = function(jeedomAccessory,silence=false,reason='') {
 	let existingAccessory;
 	try{
 		if (!jeedomAccessory) {
@@ -3165,6 +3175,7 @@ JeedomPlatform.prototype.delAccessory = function(jeedomAccessory,silence=false) 
 			if(this.useMatter) {this.matter.unregisterForAccessory(existingAccessory);} // its Matter accessories are found from the cached services' subtypes
 			delete this.accessories[jeedomAccessory.UUID];
 			existingAccessory.reviewed=true;
+			this.history.push({action:'removed', accessory:existingAccessory, reason});
 		}
 		else if(!silence) {
 			this.log('│  KO  : Accessoire Ignoré');
@@ -3176,6 +3187,81 @@ JeedomPlatform.prototype.delAccessory = function(jeedomAccessory,silence=false) 
 	}
 };
 
+// -- sameSource
+// -- Desc : do these two accessories come from the same equipment, or the same scenario (their ids overlap) ?
+// -- Params --
+// -- a, b : accessories
+// -- Return : boolean
+function sameSource(a, b) {
+	const [A, B] = [a, b].map((accessory) => accessory.context && accessory.context.eqLogic);
+	return Boolean(A && B) && String(A.id) === String(B.id) && (A.eqType_name === 'Scenario') === (B.eqType_name === 'Scenario');
+}
+
+// -- notSentReason
+// -- Desc : why an equipment or a scenario isn't in HomeKit, for the history
+// -- Params --
+// -- source : eqLogic or scenario from Jeedom
+// -- Return : string
+function notSentReason(source) {
+	if ((source.isEnable === undefined ? source.isActive : source.isEnable) != '1') {return 'désactivé dans Jeedom';}
+	if (source.object_id == null) {return 'plus dans une pièce';}
+	return 'plus coché pour Homebridge';
+}
+
+// -- goneReason
+// -- Desc : why a cached accessory wasn't built during this start, for the history (a new name is seen by writeHistory)
+// -- Params --
+// -- accessory : cached accessory
+// -- Return : string
+JeedomPlatform.prototype.goneReason = function(accessory) {
+	const old = (accessory.context && accessory.context.eqLogic) || {};
+	const isScenario = old.eqType_name === 'Scenario';
+	const source = this.sources[isScenario ? 'scenarios' : 'devices'].find((candidate) => String(candidate.id) === String(old.id));
+	if (!source) {return isScenario ? 'supprimé de Jeedom' : 'plus envoyé par Jeedom (équipement supprimé, plugin désactivé ou pièce décochée)';}
+	const isSent = (source.isEnable === undefined ? source.isActive : source.isEnable) == '1' && source.object_id != null && source.sendToHomebridge != '0';
+	return isSent ? 'nom changé' : notSentReason(source);
+};
+
+// -- writeHistory
+// -- Desc : add the accessories added, removed or recreated during this start to the log homebridge_historique (kept from one start to the next)
+// -- Return : nothing
+JeedomPlatform.prototype.writeHistory = function() {
+	try {
+		const added = this.history.filter((change) => change.action === 'added');
+		const removed = this.history.filter((change) => change.action === 'removed');
+		const label = (accessory) => {
+			const source = (accessory.context && accessory.context.eqLogic) || {};
+			const room = this.rooms[source.object_id];
+			return (room ? room+' > ' : '')+accessory.displayName+(source.id ? ' ('+(source.eqType_name === 'Scenario' ? 'scénario ' : '')+source.id+')' : '');
+		};
+		const lines = [];
+		for (const {accessory, reason} of removed) {
+			const again = added.findIndex((change) => sameSource(change.accessory, accessory));
+			if (again !== -1) {
+				const [{accessory:newAccessory}] = added.splice(again, 1);
+				lines.push('Recréé : '+label(newAccessory)+', nom changé (« '+accessory.displayName+' » avant)');
+			} else {
+				lines.push('Retiré : '+label(accessory)+', '+reason);
+			}
+		}
+		if (this.emptyCache && added.length) { // first start, or bridge repaired : one line is enough
+			lines.push('Cache vide au démarrage : '+added.length+' accessoire'+(added.length>1 ? 's' : '')+' ajouté'+(added.length>1 ? 's' : ''));
+		} else {
+			added.forEach(({accessory}) => {lines.push('Ajouté : '+label(accessory));});
+		}
+		this.history = [];
+		if (!lines.length) {return;}
+		const now = new Date();
+		const two = (n) => String(n).padStart(2,'0');
+		const date = '['+now.getFullYear()+'-'+two(now.getMonth()+1)+'-'+two(now.getDate())+' '+two(now.getHours())+':'+two(now.getMinutes())+':'+two(now.getSeconds())+'] ';
+		const kept = fs.existsSync(this.historyFile) ? fs.readFileSync(this.historyFile,'utf8').split('\n').filter(Boolean) : [];
+		fs.writeFileSync(this.historyFile, kept.concat(lines.map((line) => date+line)).slice(-HISTORY_MAX_LINES).join('\n')+'\n');
+	}
+	catch(e) {
+		this.log('warning','Historique des accessoires non enregistré : '+(e && e.message ? e.message : e));
+	}
+};
+
 // -- warnRenamed
 // -- Desc : the accessory UUID comes from the eqLogic id + its name (or pseudo): a renamed eqLogic gets a new accessory,
 // --        the old one (same eqLogic id, other name) is still in the cache until the garbage collector removes it
@@ -3184,12 +3270,10 @@ JeedomPlatform.prototype.delAccessory = function(jeedomAccessory,silence=false) 
 // -- Return : nothing
 JeedomPlatform.prototype.warnRenamed = function(jeedomAccessory) {
 	try{
-		const eqLogicId = jeedomAccessory.context && jeedomAccessory.context.eqLogic && String(jeedomAccessory.context.eqLogic.id);
-		if (!eqLogicId) {return;}
 		for (const uuid in this.accessories) {
 			if (!this.accessories.hasOwnProperty(uuid) || uuid === jeedomAccessory.UUID) {continue;}
 			const cached = this.accessories[uuid];
-			if (cached.reviewed || !cached.context || !cached.context.eqLogic || String(cached.context.eqLogic.id) !== eqLogicId) {continue;}
+			if (cached.reviewed || !sameSource(cached, jeedomAccessory)) {continue;}
 			const oldName = cached.context.eqLogic.name || cached.displayName;
 			if (!oldName || oldName === jeedomAccessory.name) {continue;}
 			this.log('|warning','Nom changé (« '+oldName+' » → « '+jeedomAccessory.name+' ») : l\'accessoire est recréé, replacez-le dans sa pièce et vérifiez vos automatisations');
@@ -3271,6 +3355,7 @@ JeedomPlatform.prototype.addAccessory = function(jeedomAccessory) {
 		if (isNewAccessory) {
 			this.log('│  OK  : Ajout de l\'accessoire (' + jeedomAccessory.name + ')');
 			this.api.registerPlatformAccessories('homebridge-jeedom', 'Jeedom', [HBAccessory]);
+			this.history.push({action:'added', accessory:HBAccessory});
 		}else{
 			this.log('│  OK  : Mise à jour de l\'accessoire (' + jeedomAccessory.name + ')');
 			this.api.updatePlatformAccessories([HBAccessory]);
