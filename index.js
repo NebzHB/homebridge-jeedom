@@ -4995,7 +4995,7 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 			// Speakers
 			case Characteristic.Mute.UUID :
 				for (const cmd of cmdList) {
-					if (cmd.generic_type == 'SPEAKER_MUTE' && cmd.id == service.cmd_id) {
+					if (cmd.generic_type == 'SPEAKER_MUTE' && service.infos.mute && cmd.id == service.infos.mute.id) {
 						returnValue = toBool(cmd.currentValue);
 						break;
 					}
@@ -5604,8 +5604,8 @@ JeedomPlatform.prototype.command = function(action, value, service) {
 								found = true;
 								cmdFound=cmd.generic_type;
 								needToTemporize=900;
-							} else if(action == 'Mute' || action == 'Unmute') {
-								if(service.actions.set_volume && cmd.id == service.actions.set_volume.id) {
+							} else if(action == 'Mute' || action == 'Unmute') { // only without a mute command
+								if(!service.actions.mute_toggle && !service.actions[action == 'Mute' ? 'mute_on' : 'mute_off']) {
 									cmdId = cmd.id;
 									cmdFound=cmd.generic_type;
 									value = action == 'Mute' ? 0 : 10;
@@ -5616,7 +5616,8 @@ JeedomPlatform.prototype.command = function(action, value, service) {
 					break;
 					case 'SPEAKER_MUTE_TOGGLE' :
 						if((action == 'Mute' || action == 'Unmute')) {
-							if(service.actions.mute_toggle && cmd.id == service.actions.mute_toggle.id) {
+							if(service.actions.mute_toggle && cmd.id == service.actions.mute_toggle.id && !service.actions[action == 'Mute' ? 'mute_on' : 'mute_off']) {
+								if(service.infos.mute && this.getAccessoryValue({UUID:Characteristic.Mute.UUID}, service) === (action == 'Mute')) {return;} // already done : a toggle would do the opposite
 								cmdId = cmd.id;
 								cmdFound=cmd.generic_type;
 								found = true;
