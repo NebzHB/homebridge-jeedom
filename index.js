@@ -6836,7 +6836,7 @@ JeedomBridgedAccessory.prototype.delServices = function(accessory) {
 function calculateTolerance(min, max) {
 	const TOLERANCE_PERCENT = 1; // nominal tolerance %, adjust here if needed
 	const span = max - min;
-	if (!span) {return 0;}
+	if (span <= 1) {return 0;} // no range, or a binary state (0 / 1) : 1 raw unit would be 100 %, open and closed would be the same
 	const rawTolerance = Math.max(1, Math.round(span * TOLERANCE_PERCENT / 100)); // at least 1 raw unit
 	return (rawTolerance / span) * 100; // back to percentage scale, the unit the comparison uses
 }
