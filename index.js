@@ -2673,6 +2673,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 				Serv.eqID = eqLogic.id;
 				Serv.subtype = Serv.subtype || '';
 				Serv.subtype = eqLogic.id + '-' + Serv.cmd_id + '-' + Serv.subtype;
+				if(this.useMatter) {matterAccessories.push(this.matter.buildThermostatAccessory(eqLogic, Serv, eqLogic.name));}
 				if(this.fakegato && !eqLogic.hasLogging) {
 					eqLogic.loggingService ={type:"thermo", options:{storage:'fs',path:this.pathHomebridgeConf},subtype:Serv.eqID+'-history',cmd_id:Serv.eqID};
 					eqLogic.hasLogging=true;
@@ -6082,8 +6083,8 @@ JeedomPlatform.prototype.updateSubscribers = function(update) {
 // --             color pushes, which also set the Matter color mode, are only done when it's their own info that changed
 // -- Return : nothing
 JeedomPlatform.prototype.pushToMatter = function(subCharact, subService, returnValue, logMessage, infoFound) {
-	if(subService.UUID == Service.HeaterCooler.UUID) { // thermostat HC : everything is read again
-		this.matter.pushThermostatHCState(subService, logMessage);
+	if(subService.UUID == Service.Thermostat.UUID || subService.UUID == Service.HeaterCooler.UUID) { // thermostats : everything is read again
+		this.matter.pushThermostatState(subService, logMessage);
 	} else if(subCharact.UUID == Characteristic.On.UUID) {
 		this.matter.pushOnOffState(subService, returnValue, logMessage);
 	} else if(subCharact.UUID == Characteristic.PositionState.UUID && subService.UUID == Service.WindowCovering.UUID) { // the last of the position characteristics : pushed once, all read again
