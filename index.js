@@ -33,6 +33,7 @@ let DEV_DEBUG=false;
 const GenericAssociated = ['GENERIC_INFO','SHOCK','RAIN_CURRENT','RAIN_TOTAL','WIND_SPEED','WIND_DIRECTION','MODE_STATE'];
 const CO_ALARM_THRESHOLD_PPM = 50; // sans commande CO Alarme, l'alarme CO est déduite du niveau en ppm (premier seuil d'alarme de la norme EN 50291)
 const HISTORY_MAX_LINES = 1000;
+const HISTORY_KEPT_LINES = 800;
 const PushButtonAssociated = ['PUSH_BUTTON','CAMERA_UP','CAMERA_DOWN','CAMERA_LEFT','CAMERA_RIGHT','CAMERA_ZOOM','CAMERA_DEZOOM','CAMERA_PRESET','FLAP_UP','FLAP_DOWN','FLAP_STOP'];
 
 module.exports = function(homebridge) {
@@ -233,6 +234,9 @@ JeedomPlatform.prototype.addAccessories = function() {
 
 					this.emptyCache = Object.keys(this.accessories).length === 0;
 					this.sources = {devices: Array.isArray(model.eqLogics) ? model.eqLogics : [], scenarios: Array.isArray(model.scenarios) ? model.scenarios : []}; // see goneReason
+
+					// what changed in Jeedom since the previous start (generic types, settings, plugin configuration, versions), found by the plugin
+					if (Array.isArray(model.config.changes)) {this.appendHistory(model.config.changes.filter((line) => typeof line === 'string'));}
 
 					this.log('Enumération des scénarios Jeedom...');
 					this.JeedomScenarios2HomeKitAccessories(model.scenarios);
@@ -3250,12 +3254,29 @@ JeedomPlatform.prototype.writeHistory = function() {
 			added.forEach(({accessory}) => {lines.push('Ajouté : '+label(accessory));});
 		}
 		this.history = [];
+		this.appendHistory(lines);
+	}
+	catch(e) {
+		this.log('warning','Historique des accessoires non enregistré : '+(e && e.message ? e.message : e));
+	}
+};
+
+// -- appendHistory
+// -- Desc : add dated lines to the log homebridge_historique, its oldest lines are dropped
+// -- Params --
+// -- lines : strings
+// -- Return : nothing
+JeedomPlatform.prototype.appendHistory = function(lines) {
+	try {
 		if (!lines.length) {return;}
 		const now = new Date();
 		const two = (n) => String(n).padStart(2,'0');
 		const date = '['+now.getFullYear()+'-'+two(now.getMonth()+1)+'-'+two(now.getDate())+' '+two(now.getHours())+':'+two(now.getMinutes())+':'+two(now.getSeconds())+'] ';
-		const kept = fs.existsSync(this.historyFile) ? fs.readFileSync(this.historyFile,'utf8').split('\n').filter(Boolean) : [];
-		fs.writeFileSync(this.historyFile, kept.concat(lines.map((line) => date+line)).slice(-HISTORY_MAX_LINES).join('\n')+'\n');
+		fs.appendFileSync(this.historyFile, lines.map((line) => date+line+'\n').join(''));
+		const all = fs.readFileSync(this.historyFile,'utf8').split('\n').filter(Boolean);
+		if (all.length > HISTORY_MAX_LINES) { // rewritten only when too long, and then shortened enough not to do it at each start (SD cards)
+			fs.writeFileSync(this.historyFile, all.slice(-HISTORY_KEPT_LINES).join('\n')+'\n');
+		}
 	}
 	catch(e) {
 		this.log('warning','Historique des accessoires non enregistré : '+(e && e.message ? e.message : e));
