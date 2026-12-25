@@ -3417,6 +3417,9 @@ JeedomPlatform.prototype.setAccessoryValue = function(value, characteristic, ser
 			case Characteristic.LockPhysicalControls.UUID :				
 				this.command(value == 0 ? 'turnOff' : 'turnOn', null, service);
 			break;
+			case Characteristic.SetDuration.UUID :
+				this.command('setDuration', value, service);
+			break;
 			case Characteristic.Mute.UUID :
 				this.command(value == 0 ? 'Unmute' : 'Mute', null, service);
 			break;
@@ -4361,15 +4364,12 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 					}
 				}
 			break;
-			case Characteristic.SetDuration.UUID :
-				returnValue = 0;
-				for (const cmd of cmdList) {
-					if (cmd.generic_type == 'VALVE_SET_DURATION') {
-						returnValue = cmd.currentValue;
-						break;
-					}
-				}
-			break;			
+			case Characteristic.SetDuration.UUID : {
+				// an action has no value in Jeedom : the one of its linked info, else the duration already in HomeKit
+				const linkedId = service.actions.setDuration && service.actions.setDuration.value;
+				const linked = linkedId && cmdList.find((cmd) => cmd.type == 'info' && cmd.id == linkedId);
+				returnValue = linked ? linked.currentValue : service.getCharacteristic(Characteristic.SetDuration).value;
+			break;}
 			// Generic_info
 			case Characteristic.GenericFLOAT.UUID :
 			case Characteristic.GenericINT.UUID :
@@ -5545,6 +5545,13 @@ JeedomPlatform.prototype.command = function(action, value, service) {
 					break;
 					case 'VALVE_ON' :
 						if(action == 'turnOn') {
+							cmdId = cmd.id;
+							found = true;
+							cmdFound=cmd.generic_type;
+						}
+					break;
+					case 'VALVE_SET_DURATION' :
+						if(action == 'setDuration' && service.actions.setDuration && cmd.id == service.actions.setDuration.id) {
 							cmdId = cmd.id;
 							found = true;
 							cmdFound=cmd.generic_type;
