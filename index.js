@@ -1464,6 +1464,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 					eqLogic.hasLogging=true;
 				}
 				
+				if(this.useMatter) {matterAccessories.push(this.matter.buildAirQualityAccessory(eqLogic, Serv, eqLogic.name));}
 				HBservices.push(HBservice);
 				HBservice = null;
 			});
@@ -1547,6 +1548,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 					eqLogic.hasLogging=true;
 				}
 				
+				if(this.useMatter) {matterAccessories.push(this.matter.buildAirQualityAccessory(eqLogic, Serv, eqLogic.name));}
 				HBservices.push(HBservice);
 				HBservice = null;
 			});
@@ -1598,6 +1600,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 				Serv.subtype = 'AQI';
 				Serv.subtype = Serv.subtype || '';
 				Serv.subtype = eqLogic.id + '-' + Serv.cmd_id + '-' + Serv.subtype;
+				if(this.useMatter) {matterAccessories.push(this.matter.buildAirQualityAccessory(eqLogic, Serv, eqLogic.name));}
 				HBservices.push(HBservice);
 				HBservice = null;
 			});
@@ -1625,6 +1628,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 					Serv.cmd_id = cmd.PM25.id;
 					Serv.eqID = eqLogic.id;
 					Serv.subtype = eqLogic.id + '-' + Serv.cmd_id + '-PM25';
+					if(this.useMatter) {matterAccessories.push(this.matter.buildAirQualityAccessory(eqLogic, Serv, eqLogic.name));}
 					HBservices.push(HBservice);
 					HBservice = null;
 				});
@@ -6065,6 +6069,8 @@ JeedomPlatform.prototype.pushToMatter = function(subCharact, subService, returnV
 		this.matter.pushHumidityState(subService, returnValue, logMessage);
 	} else if(subCharact.UUID == Characteristic.CurrentAmbientLightLevel.UUID) {
 		this.matter.pushBrightnessState(subService, returnValue, logMessage);
+	} else if(subCharact.UUID == Characteristic.AirQuality.UUID) { // quality and levels are read again : pushed once
+		this.matter.pushAirQualityState(subService, logMessage);
 	} else if(subCharact.UUID == Characteristic.SmokeDetected.UUID) {
 		this.matter.pushSmokeState(subService, returnValue, logMessage);
 	} else if(subCharact.UUID == Characteristic.LeakDetected.UUID) {
