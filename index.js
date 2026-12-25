@@ -2413,6 +2413,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 						eqLogic.hasLogging=true;
 					}
 					
+					if(this.useMatter) {matterAccessories.push(this.matter.buildTemperatureAccessory(eqLogic, Serv, eqLogic.name));}
 					HBservices.push(HBservice);
 					HBservice = null;
 				}		
@@ -2438,6 +2439,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 						eqLogic.hasLogging=true;
 					}
 					
+					if(this.useMatter) {matterAccessories.push(this.matter.buildHumidityAccessory(eqLogic, Serv, eqLogic.name));}
 					HBservices.push(HBservice);
 					HBservice = null;
 				}		
