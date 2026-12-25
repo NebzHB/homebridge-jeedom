@@ -1270,6 +1270,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 				HBservice = null;
 			}
 		}	
+		const powerMonitors = [];
 		if (eqLogic.services.power) {
 			eqLogic.services.power.forEach((cmd) => {
 				if (!cmd.power) {return;}
@@ -1310,6 +1311,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 
 					eqLogic.hasLogging=true;
 				}
+				if(this.useMatter) {powerMonitors.push(Serv);}
 				HBservices.push(HBservice);
 				HBservice = null;
 			});
@@ -2983,6 +2985,8 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 				HBservice = null;
 			});
 		}
+
+		if (this.useMatter) {this.matter.attachElectrical(eqLogic, powerMonitors, matterAccessories);} // once every other Matter accessory of the equipment is built
 
 		if (HBservices.length != 0) {
 			if (DEV_DEBUG) {this.log('|debug','HBservices : '+JSON.stringify(HBservices));}
@@ -6084,10 +6088,10 @@ JeedomPlatform.prototype.pushToMatter = function(subCharact, subService, returnV
 		if(infoFound && infoFound.generic_type == 'LIGHT_COLOR_TEMP') {this.matter.pushLightCtState(subService, returnValue, logMessage);}
 	} else if(subCharact.UUID == Characteristic.Hue.UUID) { // a color change updates Hue and Saturation : pushed once, from Hue (both are read again)
 		if(infoFound && infoFound.generic_type == 'LIGHT_COLOR') {this.matter.pushLightColorState(subService, logMessage);}
-	} else if(subCharact.UUID == Characteristic.CurrentPowerConsumption.UUID && subService.eqLogic.matterServ) {
-		this.matter.pushPowerState(subService.eqLogic.matterServ, returnValue, logMessage);
-	} else if(subCharact.UUID == Characteristic.TotalPowerConsumption.UUID && subService.eqLogic.matterServ) {
-		this.matter.pushEnergyState(subService.eqLogic.matterServ, logMessage);
+	} else if(subCharact.UUID == Characteristic.CurrentPowerConsumption.UUID && (subService.matterServ || subService.eqLogic.matterServ)) { // the one of the service, or the outlet of the equipment
+		this.matter.pushPowerState(subService.matterServ || subService.eqLogic.matterServ, returnValue, logMessage);
+	} else if(subCharact.UUID == Characteristic.TotalPowerConsumption.UUID && (subService.matterServ || subService.eqLogic.matterServ)) {
+		this.matter.pushEnergyState(subService.matterServ || subService.eqLogic.matterServ, logMessage);
 	} else if(subCharact.UUID == Characteristic.MotionDetected.UUID) {
 		this.matter.pushMotionState(subService, returnValue, logMessage);
 	} else if(subCharact.UUID == Characteristic.Active.UUID && subService.UUID == Service.Valve.UUID) { // state and remaining duration are read again : pushed once
