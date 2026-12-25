@@ -1091,6 +1091,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 				Serv.eqID = eqLogic.id;
 				Serv.subtype = Serv.subtype || '';
 				Serv.subtype = eqLogic.id + '-' + Serv.cmd_id + '-' + Serv.subtype;
+				if(this.useMatter) {matterAccessories.push(this.matter.buildFanAccessory(eqLogic, Serv, eqLogic.name));}
 				HBservices.push(HBservice);
 			});
 			if(!HBservice) {
@@ -6019,6 +6020,7 @@ JeedomPlatform.prototype.updateSubscribers = function(update) {
 					if(!this.settingFan) { // and it's not currently being modified
 						this.log('info','[Commande envoyée à HomeKit]',logMessage+' dans '+subCharact.displayName);
 						subCharact.updateValue(returnValue, undefined, 'fromJeedom');
+						if(this.useMatter && subCharact.UUID == Characteristic.On.UUID) {this.matter.pushFanState(subService, logMessage);} // state and speed are read again : pushed once
 					} else if(DEV_DEBUG) {this.log('debug','//Commande NON envoyée à HomeKit',logMessage);}
 				} else {
 					this.log('info','[Commande envoyée à HomeKit]',logMessage+' dans '+subCharact.displayName);
