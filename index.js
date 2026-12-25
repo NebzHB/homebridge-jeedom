@@ -5915,8 +5915,10 @@ JeedomPlatform.prototype.command = function(action, value, service) {
 				if(err && err.stack) { console.error(err.stack); }
 			});
 		} else if(needToTemporize) {
-			if(service.temporizator) {clearTimeout(service.temporizator);}
-			service.temporizator = setTimeout(() => {
+			// une temporisation par consigne pour le thermostat HC : une scène règle les deux en même temps
+			const temporizator = (action == 'setTargetLevelC') ? 'temporizatorC' : 'temporizator';
+			if(service[temporizator]) {clearTimeout(service[temporizator]);}
+			service[temporizator] = setTimeout(() => {
 				if(cmdFound=="LIGHT_SLIDER") {this.settingLight=false;}
 				if(cmdFound=="FAN_SLIDER" || cmdFound=="FAN_SPEED") {this.settingFan=false;}
 				
