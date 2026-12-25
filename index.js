@@ -437,6 +437,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 		var HBservice = null;	
 		const eqServicesCopy = eqLogic.services;
 		var matterAccessories = [];
+		const matterButtons = []; // buttons of the equipment, grouped in one Matter accessory
 		this.log('debug','eqLogic > '+JSON.stringify(eqLogic).replace("\n",''));
 		this.log('┌──── ' + this.rooms[eqLogic.object_id] + ' > ' + eqLogic.name +((eqLogic.pseudo)?' > pseudo: '+eqLogic.pseudo:'')+ ' (' + eqLogic.id + ')');
 		eqLogic.origName=eqLogic.name;
@@ -1256,6 +1257,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 				Serv.eqID = eqLogic.id;
 				Serv.subtype = Serv.subtype || '';
 				Serv.subtype = eqLogic.id + '-' + Serv.cmd_id + '-' + Serv.subtype;
+				if(this.useMatter) {matterButtons.push({Serv, name: DoorbellName});}
 				HBservices.push(HBservice);
 			});
 			if(!HBservice) {
@@ -2250,6 +2252,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 							HBservices.push(tmpHBservice);
 						}
 						
+						if(this.useMatter && values.length) {matterButtons.push({Serv, name: eqLogic.name+' '+numButton, double: values.includes(Characteristic.ProgrammableSwitchEvent.DOUBLE_PRESS), long: values.includes(Characteristic.ProgrammableSwitchEvent.LONG_PRESS)});}
 						HBservices.push(HBservice);
 						HBservice = null;
 					}
@@ -2335,6 +2338,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 										HBservices.push(tmpHBservice);
 									}
 									
+									if(this.useMatter) {matterButtons.push({Serv, name: eqLogic.name+' '+cmdType[e].name+' '+e, double: e == 'Double', long: e == 'Long'});}
 									HBservices.push(HBservice);
 									HBservice = null;
 								}
@@ -2391,6 +2395,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 								HBservices.push(tmpHBservice);
 							}
 							
+							if(this.useMatter) {matterButtons.push({Serv, name: eqLogic.name+' '+b, double: cmdType.Double !== undefined, long: cmdType.Long !== undefined});}
 							HBservices.push(HBservice);
 							HBservice = null;
 							
@@ -2402,6 +2407,9 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 			}	
 			
 		}	
+		if (matterButtons.length) {
+			matterAccessories.push(this.matter.buildButtonsAccessory(eqLogic, {subtype: eqLogic.id+'-buttons', buttons: matterButtons}, eqLogic.name));
+		}
 		if (eqLogic.services.weather) {
 			eqLogic.services.weather.forEach((cmd) => {
 				if(cmd.temperature) {
@@ -6105,6 +6113,8 @@ JeedomPlatform.prototype.pushToMatter = function(subCharact, subService, returnV
 		this.matter.pushClosureState(subService, logMessage);
 	} else if(subCharact.UUID == Characteristic.BatteryLevel.UUID) {
 		this.matter.pushBatteryPercentState(subService, returnValue, logMessage);
+	} else if(subCharact.UUID == Characteristic.ProgrammableSwitchEvent.UUID) {
+		this.matter.pushButtonEvent(subService, returnValue, infoFound, logMessage);
 	} else if(subCharact.UUID == Characteristic.StatusLowBattery.UUID) {
 		this.matter.pushBatteryChargeLevelState(subService, returnValue, logMessage);
 	} else if(subCharact.UUID == Characteristic.ChargingState.UUID) {
