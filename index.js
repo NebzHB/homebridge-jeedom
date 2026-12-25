@@ -2795,6 +2795,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 				Serv.eqID = eqLogic.id;
 				Serv.subtype = Serv.subtype || '';
 				Serv.subtype = eqLogic.id + '-' + Serv.cmd_id + '-' + Serv.subtype;
+				if(this.useMatter) {matterAccessories.push(this.matter.buildThermostatHCAccessory(eqLogic, Serv, eqLogic.name));}
 				HBservices.push(HBservice);
 				HBservice = null;
 			});
@@ -6078,7 +6079,9 @@ JeedomPlatform.prototype.updateSubscribers = function(update) {
 // --             color pushes, which also set the Matter color mode, are only done when it's their own info that changed
 // -- Return : nothing
 JeedomPlatform.prototype.pushToMatter = function(subCharact, subService, returnValue, logMessage, infoFound) {
-	if(subCharact.UUID == Characteristic.On.UUID) {
+	if(subService.UUID == Service.HeaterCooler.UUID) { // thermostat HC : everything is read again
+		this.matter.pushThermostatHCState(subService, logMessage);
+	} else if(subCharact.UUID == Characteristic.On.UUID) {
 		this.matter.pushOnOffState(subService, returnValue, logMessage);
 	} else if(subCharact.UUID == Characteristic.PositionState.UUID && subService.UUID == Service.WindowCovering.UUID) { // the last of the position characteristics : pushed once, all read again
 		this.matter.pushCoveringState(subService, logMessage);
