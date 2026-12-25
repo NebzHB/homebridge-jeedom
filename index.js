@@ -703,6 +703,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 				Serv.eqID = eqLogic.id;
 				Serv.subtype = Serv.subtype || '';
 				Serv.subtype = eqLogic.id + '-' + Serv.cmd_id + '-' + Serv.subtype;
+				if(this.useMatter) {matterAccessories.push(this.matter.buildCoveringAccessory(eqLogic, Serv, eqLogic.name));}
 
 				HBservices.push(HBservice);
 			});
@@ -6043,6 +6044,8 @@ JeedomPlatform.prototype.updateSubscribers = function(update) {
 JeedomPlatform.prototype.pushToMatter = function(subCharact, subService, returnValue, logMessage, infoFound) {
 	if(subCharact.UUID == Characteristic.On.UUID) {
 		this.matter.pushOnOffState(subService, returnValue, logMessage);
+	} else if(subCharact.UUID == Characteristic.PositionState.UUID && subService.UUID == Service.WindowCovering.UUID) { // the last of the position characteristics : pushed once, all read again
+		this.matter.pushCoveringState(subService, logMessage);
 	} else if(subCharact.UUID == Characteristic.Brightness.UUID) {
 		this.matter.pushLightLevelState(subService, returnValue, logMessage);
 	} else if(subCharact.UUID == Characteristic.ColorTemperature.UUID) {
