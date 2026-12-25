@@ -2168,6 +2168,10 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 				if (!cmd.eventType) {return;}
 				let buttonSingle,buttonDouble,buttonLong;
 				
+				if(!cmd.eventType.customizedValues) { // never saved in the plugin : same values as the ones its window shows by default
+					cmd.eventType.customizedValues = {'SINGLE':'0','DOUBLE':'1','LONG':'2'};
+					this.log('|info','Valeurs du bouton pas encore enregistrées, utilisation des valeurs par défaut : 0 = simple, 1 = double, 2 = long');
+				}
 				if(cmd.eventType.customizedValues.SINGLE) {
 					buttonSingle = cmd.eventType.customizedValues.SINGLE.split(';');
 				} else {
@@ -2189,6 +2193,10 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 				
 					for(let b = 0;b<maxValues;b++) {
 						const numButton = b+1;
+						if(buttonSingle[b].trim() == '' && buttonDouble[b].trim() == '' && buttonLong[b].trim() == '') { // HomeKit refuses a button without any event
+							this.log('|warning','Aucune valeur pour le bouton '+numButton+' : il est ignoré');
+							continue;
+						}
 						HBservice = {
 							controlService : new Service.StatelessProgrammableSwitch(eqLogic.name+' '+numButton),
 							characteristics : [Characteristic.ProgrammableSwitchEvent, Characteristic.ServiceLabelIndex],
