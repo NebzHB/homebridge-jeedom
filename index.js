@@ -6056,10 +6056,10 @@ JeedomPlatform.prototype.pushToMatter = function(subCharact, subService, returnV
 		this.matter.pushPowerState(subService.eqLogic.matterServ, returnValue, logMessage);
 	} else if(subCharact.UUID == Characteristic.TotalPowerConsumption.UUID && subService.eqLogic.matterServ) {
 		this.matter.pushEnergyState(subService.eqLogic.matterServ, logMessage);
-	} else if(subCharact.UUID == Characteristic.Active.UUID && subService.UUID == Service.Valve.UUID) { // state and remaining duration are read again : pushed once
-		this.matter.pushValveState(subService, logMessage);
 	} else if(subCharact.UUID == Characteristic.MotionDetected.UUID) {
 		this.matter.pushMotionState(subService, returnValue, logMessage);
+	} else if(subCharact.UUID == Characteristic.Active.UUID && subService.UUID == Service.Valve.UUID) { // state and remaining duration are read again : pushed once
+		this.matter.pushValveState(subService, logMessage);
 	} else if(subCharact.UUID == Characteristic.OccupancyDetected.UUID) {
 		this.matter.pushOccupancyState(subService, returnValue, logMessage);
 	} else if(subCharact.UUID == Characteristic.ContactSensorState.UUID) {
