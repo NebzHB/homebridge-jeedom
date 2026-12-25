@@ -734,6 +734,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 						Serv.eqID = eqLogic.id;
 						Serv.subtype = Serv.subtype || '';
 						Serv.subtype = eqLogic.id + '-' + Serv.cmd_id + '-' + Serv.subtype;
+						if(this.useMatter) {matterAccessories.push(this.matter.buildPushAccessory(eqLogic, Serv, eqLogic.name+' '+SwitchName));}
 						HBservices.push(HBservice);
 					} else if (cmd.down) {
 						const SwitchName=cmd.down.name;
@@ -760,6 +761,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 						Serv.eqID = eqLogic.id;
 						Serv.subtype = Serv.subtype || '';
 						Serv.subtype = eqLogic.id + '-' + Serv.cmd_id + '-' + Serv.subtype;
+						if(this.useMatter) {matterAccessories.push(this.matter.buildPushAccessory(eqLogic, Serv, eqLogic.name+' '+SwitchName));}
 						HBservices.push(HBservice);
 					} else if (cmd.stop) {
 						const SwitchName=cmd.stop.name;
@@ -786,6 +788,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 						Serv.eqID = eqLogic.id;
 						Serv.subtype = Serv.subtype || '';
 						Serv.subtype = eqLogic.id + '-' + Serv.cmd_id + '-' + Serv.subtype;
+						if(this.useMatter) {matterAccessories.push(this.matter.buildPushAccessory(eqLogic, Serv, eqLogic.name+' '+SwitchName));}
 						HBservices.push(HBservice);
 					}
 				});
@@ -1210,6 +1213,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 				Serv.eqID = eqLogic.id;
 				Serv.subtype = Serv.subtype || '';
 				Serv.subtype = eqLogic.id + '-' + Serv.cmd_id + '-' + Serv.subtype;
+				if(this.useMatter) {matterAccessories.push(this.matter.buildPushAccessory(eqLogic, Serv, SwitchName));}
 				HBservices.push(HBservice);
 			});
 			if(!HBservice) {
