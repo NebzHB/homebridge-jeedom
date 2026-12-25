@@ -2155,6 +2155,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 				Serv.eqID = eqLogic.id;
 				Serv.subtype = Serv.subtype || '';
 				Serv.subtype = eqLogic.id + '-' + Serv.cmd_id + '-' + Serv.subtype;
+				if(this.useMatter) {matterAccessories.push(this.matter.buildLockAccessory(eqLogic, Serv, eqLogic.name));}
 				HBservices.push(HBservice);
 			});
 			if(!HBservice) {
@@ -6059,6 +6060,8 @@ JeedomPlatform.prototype.pushToMatter = function(subCharact, subService, returnV
 		this.matter.pushOccupancyState(subService, returnValue, logMessage);
 	} else if(subCharact.UUID == Characteristic.ContactSensorState.UUID) {
 		this.matter.pushContactState(subService, returnValue, logMessage);
+	} else if(subCharact.UUID == Characteristic.LockCurrentState.UUID) {
+		this.matter.pushLockState(subService, logMessage);
 	} else if(subCharact.UUID == Characteristic.CurrentTemperature.UUID) {
 		this.matter.pushTemperatureState(subService, returnValue, logMessage);
 	} else if(subCharact.UUID == Characteristic.CurrentRelativeHumidity.UUID) {
