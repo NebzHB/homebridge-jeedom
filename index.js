@@ -2833,6 +2833,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 						const set_state_name = set_action.name;
 						Serv.actions[set_state_name]={"set_state":set_action};
 						
+						if(this.useMatter) {matterAccessories.push(this.matter.buildModeAccessory(eqLogic, Serv, ModeName));}
 						HBservices.push(HBservice);
 						HBservice = null;
 					});
