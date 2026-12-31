@@ -3995,8 +3995,10 @@ JeedomPlatform.prototype.changeAccessoryValue = function(characteristic, service
 // -- Params --
 // -- characteristic : characteristic to get the value from
 // -- service : service in which the characteristic is
+// -- info : the Jeedom info that changed, if any
+// -- evenOffline : true to get the last known value of an offline equipment (instead of 'no_response')
 // -- Return : nothing
-JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, info=null) {
+JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, info=null, evenOffline=false) {
 	try{
 		let customizedValues={};
 		if(service.customizedValues) {
@@ -5419,7 +5421,7 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 		}
 		// IF Online is 0 -> send no_response
 		for (const cmd of cmdList) {
-			if (cmd.generic_type == 'ONLINE') {
+			if (cmd.generic_type == 'ONLINE' && !evenOffline) {
 				if(parseInt(cmd.currentValue) === 0) {returnValue='no_response';}
 				break;
 			}
@@ -6997,6 +6999,11 @@ JeedomBridgedAccessory.prototype.addServices = function(newAccessory,services,ca
 					characteristic.props.maxValue = 300;
 					characteristic.props.minValue = -50;
 					characteristic.props.minStep = 0.01;
+				}
+				// offline equipment : HomeKit only gets "no response", so start from the last values known by Jeedom instead of the default ones (battery at 0%...)
+				if (characteristic.props.perms.includes(Perms.PAIRED_READ) && this.platform.getAccessoryValue(characteristic, service.controlService) === 'no_response') {
+					const lastValue = this.platform.getAccessoryValue(characteristic, service.controlService, null, true);
+					if (lastValue !== undefined && lastValue !== null) {characteristic.updateValue(sanitizeValue(lastValue,characteristic), undefined, 'fromCache');}
 				}
 				this.platform.bindCharacteristicEvents(characteristic, service.controlService);
 				this.log('|debug','    Caractéristique :'+characteristic.displayName+' valeur initiale:'+characteristic.value);
