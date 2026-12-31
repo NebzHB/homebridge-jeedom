@@ -5419,9 +5419,10 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 				}
 			break;
 		}
-		// IF Online is 0 -> send no_response
+		// IF Online is 0 -> send no_response, but for the battery : its last level is still true, and when a read fails Homebridge gives the default value to HomeKit (0%)
+		const isBattery = [Characteristic.BatteryLevel.UUID, Characteristic.ChargingState.UUID, Characteristic.StatusLowBattery.UUID].includes(characteristic.UUID);
 		for (const cmd of cmdList) {
-			if (cmd.generic_type == 'ONLINE' && !evenOffline) {
+			if (cmd.generic_type == 'ONLINE' && !evenOffline && !isBattery) {
 				if(parseInt(cmd.currentValue) === 0) {returnValue='no_response';}
 				break;
 			}
