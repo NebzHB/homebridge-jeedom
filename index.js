@@ -3221,7 +3221,7 @@ JeedomPlatform.prototype.goneReason = function(accessory) {
 	const old = (accessory.context && accessory.context.eqLogic) || {};
 	const isScenario = old.eqType_name === 'Scenario';
 	const source = this.sources[isScenario ? 'scenarios' : 'devices'].find((candidate) => String(candidate.id) === String(old.id));
-	if (!source) {return isScenario ? 'supprimé de Jeedom' : 'plus envoyé par Jeedom (équipement supprimé, plugin désactivé ou pièce décochée)';}
+	if (!source) {return isScenario ? 'plus envoyé par Jeedom (scénario supprimé ou pièce décochée)' : 'plus envoyé par Jeedom (équipement supprimé, plugin désactivé ou pièce décochée)';}
 	const isSent = (source.isEnable === undefined ? source.isActive : source.isEnable) == '1' && source.object_id != null && source.sendToHomebridge != '0';
 	return isSent ? 'nom changé' : notSentReason(source);
 };
