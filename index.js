@@ -1281,6 +1281,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 				Serv.getCharacteristic(Characteristic.On).displayName = SwitchName;
 				
 				Serv.ConfiguredName=SwitchName;
+				Serv.addCharacteristic(Characteristic.ConfiguredName);
 				Serv.getCharacteristic(Characteristic.ConfiguredName).setValue(SwitchName);
 				
 				// add Active, Tampered and Defect Characteristics if needed
@@ -1319,6 +1320,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 				Serv.getCharacteristic(Characteristic.ProgrammableSwitchEvent).displayName = DoorbellName;
 
 				Serv.ConfiguredName=DoorbellName;
+				Serv.addCharacteristic(Characteristic.ConfiguredName);
 				Serv.getCharacteristic(Characteristic.ConfiguredName).setValue(DoorbellName);
 
 				// Set valid values for the ProgrammableSwitchEvent (doorbell only supports single press)
@@ -2927,6 +2929,7 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 						Serv.infos.state=modeState;
 						
 						Serv.ConfiguredName=ModeName;
+						Serv.addCharacteristic(Characteristic.ConfiguredName);
 						Serv.getCharacteristic(Characteristic.ConfiguredName).setValue(ModeName);
 						
 						if(!set_state_previous) {
