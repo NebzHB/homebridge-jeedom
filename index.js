@@ -16,8 +16,10 @@
 /* jshint esversion: 11,node: true,-W041: false */
 'use strict';
 
+let EVE_CHARACTERISTICS = []; // characteristics recorded in the history shown by the Eve app
 let Access, Accessory, Service, Characteristic, AdaptiveLightingController, UUIDGen, Units, Formats, Perms, FakeGatoHistoryService, HapStatusError, HAPStatus;
 const fs = require('fs');
+const os = require('os');
 const myLogger = require('./lib/myLogger').myLogger;
 const express = require('express');
 const crypto = require('crypto');
@@ -50,6 +52,9 @@ module.exports = function(homebridge) {
 	HAPStatus = homebridge.hap.HAPStatus;
 	FakeGatoHistoryService = require('fakegato-history')(homebridge);
 	RegisterCustomCharacteristics();
+	EVE_CHARACTERISTICS = [Characteristic.On, Characteristic.PPM, Characteristic.VOCDensity, Characteristic.ContactSensorState, Characteristic.CurrentAmbientLightLevel,
+		Characteristic.CurrentTemperature, Characteristic.CurrentRelativeHumidity, Characteristic.AirPressure, Characteristic.MotionDetected,
+		Characteristic.TargetTemperature, Characteristic.CurrentPowerConsumption].map((characteristic) => characteristic.UUID);
 	homebridge.registerPlatform('homebridge-jeedom', 'Jeedom', JeedomPlatform, true);
 };
 
@@ -3338,8 +3343,10 @@ JeedomPlatform.prototype.addAccessory = function(jeedomAccessory) {
 		} else {
 			HBAccessory.context.eqLogic.numberOpened=undefined;
 			HBAccessory.context.eqLogic.lastAct=undefined;
-			const exec = require('child_process').exec;
-			exec('sudo rm -f '+this.pathHomebridgeConf+'*_persist.json');
+			if (!this.eveFilesRemoved) { // once is enough
+				this.eveFilesRemoved = true;
+				require('child_process').exec('sudo rm -f '+this.pathHomebridgeConf+'*_persist.json');
+			}
 		}
 		
 		if(!isNewAccessory) {
@@ -3349,7 +3356,6 @@ JeedomPlatform.prototype.addAccessory = function(jeedomAccessory) {
 		}
 
 		if(this.fakegato && HBAccessory.context.eqLogic.hasLogging && HBAccessory.context.eqLogic.loggingService) {
-			const loggingServiceParams = HBAccessory.context.eqLogic.loggingService;
 			if(DEV_DEBUG) {
 				HBAccessory.log = {};
 				HBAccessory.log.debug = function()	{
@@ -3358,13 +3364,9 @@ JeedomPlatform.prototype.addAccessory = function(jeedomAccessory) {
 					return this.log.apply(this,args);
 				}.bind(this);
 			}
-			HBAccessory.context.eqLogic.loggingService = new FakeGatoHistoryService(loggingServiceParams.type,HBAccessory,loggingServiceParams.options);
-			HBAccessory.context.eqLogic.loggingService.subtype = loggingServiceParams.subtype;
-			HBAccessory.context.eqLogic.loggingService.cmd_id = loggingServiceParams.cmd_id;
-			// HBAccessory.addService(HBAccessory.context.eqLogic.loggingService);
-			this.log('|debug',' Ajout service History :'+HBAccessory.displayName+' subtype:'+HBAccessory.context.eqLogic.loggingService.subtype+' cmd_id:'+HBAccessory.context.eqLogic.loggingService.cmd_id+' UUID:'+HBAccessory.context.eqLogic.loggingService.UUID);
+			this.startEveHistory(HBAccessory, services2Add);
 		}
-										
+
 		if(HBAccessory.context.eqLogic.hasAdaptive) {
 			const adaptiveLightingController = new AdaptiveLightingController(HBAccessory.getService(Service.Lightbulb));
 			HBAccessory.configureController(adaptiveLightingController);
@@ -3511,6 +3513,7 @@ JeedomPlatform.prototype.setAccessoryValue = function(value, characteristic, ser
 			case Characteristic.ResetTotal.UUID :
 				this.log('info','--Reset Graphiques Reçu');
 				service.eqLogic.numberOpened = 0;
+				this.saveLater(service);
 			break;
 			case Characteristic.On.UUID :
 				if(service.infos.scenario) {
@@ -3969,8 +3972,8 @@ JeedomPlatform.prototype.changeAccessoryValue = function(characteristic, service
 							if(realValue === false) {
 								service.eqLogic.numberOpened++;
 							}
-							service.eqLogic.lastAct=Math.round(new Date().valueOf() / 1000)-service.eqLogic.loggingService.getInitialTime();
-							this.api.updatePlatformAccessories([this.findAccessoryByService(service)]);
+							service.eqLogic.lastAct=this.eveTime(service.eqLogic);
+							this.saveLater(service);
 						}
 						break;
 					}
@@ -3980,14 +3983,105 @@ JeedomPlatform.prototype.changeAccessoryValue = function(characteristic, service
 				for (const cmd of cmdList) {
 					if (cmd.generic_type == 'PRESENCE' && cmd.id == service.cmd_id) {
 						if(this.fakegato) {
-							service.eqLogic.lastAct=Math.round(new Date().valueOf() / 1000)-service.eqLogic.loggingService.getInitialTime();
-							this.api.updatePlatformAccessories([this.findAccessoryByService(service)]);
+							service.eqLogic.lastAct=this.eveTime(service.eqLogic);
+							this.saveLater(service);
 						}
 						break;
 					}
 				}
 			break;				
 		}
+};
+
+// -- eveTime
+// -- Desc : now, as Eve wants it for the last activation : seconds since the first entry of the history
+// -- Params --
+// -- eqLogic : eqLogic of the accessory
+// -- Return : seconds
+JeedomPlatform.prototype.eveTime = function(eqLogic) {
+	const logging = eqLogic.loggingService;
+	const initialTime = logging && typeof logging.getInitialTime === 'function' ? logging.getInitialTime() : undefined;
+	return initialTime ? Math.max(0,Math.round(new Date().valueOf() / 1000)-initialTime) : 0;
+};
+
+// -- saveLater
+// -- Desc : save the number of openings and the last activation in Homebridge's cache, at most once an hour : the whole cache is written
+// --        each time (SD cards), and Homebridge also saves it when it stops
+// -- Params --
+// -- service : a service of the accessory
+// -- Return : nothing
+JeedomPlatform.prototype.saveLater = function(service) {
+	if (this.saveTimer) {return;}
+	this.saveTimer = setTimeout(() => {
+		this.saveTimer = null;
+		const accessory = this.findAccessoryByService(service);
+		if (accessory) {this.api.updatePlatformAccessories([accessory]);} // writes all the accessories
+	}, 3600*1000);
+	this.saveTimer.unref();
+};
+
+// -- addEveEntry
+// -- Desc : add values to the history shown by the Eve app, only when they change (HomeKit reads them all the time)
+// -- Params --
+// -- service : service the values come from
+// -- values : object with the values, named as fakegato-history wants
+// -- Return : nothing
+JeedomPlatform.prototype.addEveEntry = function(service, values) {
+	const logging = this.fakegato && service.eqLogic && service.eqLogic.hasLogging && service.eqLogic.loggingService;
+	if (!logging || typeof logging.addEntry !== 'function') {return;}
+	if (!logging.known) {logging.known = {};}
+	const changed = {};
+	for (const key of Object.keys(values)) {
+		// several sensors of the same kind in an equipment : the history follows the first one, mixing them makes no sense
+		if (!logging.known[key]) {logging.known[key] = {service:service.subtype};}
+		const known = logging.known[key];
+		if (values[key] === undefined || known.service !== service.subtype || known.value === values[key]) {continue;}
+		known.value = values[key];
+		changed[key] = values[key];
+	}
+	if (Object.keys(changed).length) {
+		logging.addEntry({time: Math.round(new Date().valueOf() / 1000), ...changed});
+	}
+};
+
+// -- startEveHistory
+// -- Desc : create the history service of an accessory, its file follows the id of the equipment : neither its name, nor another
+// --        equipment with the same name, nor the name of the machine change it
+// -- Params --
+// -- HBAccessory : Homebridge accessory
+// -- jeedomServices : services of the accessory, with their characteristics
+// -- Return : nothing
+JeedomPlatform.prototype.startEveHistory = function(HBAccessory, jeedomServices) {
+	const eqLogic = HBAccessory.context.eqLogic;
+	const {type, options, subtype, cmd_id} = eqLogic.loggingService;
+	const filename = 'eve_'+(eqLogic.eqType_name === 'Scenario' ? 'scenario_' : '')+eqLogic.id+'_persist.json';
+	const oldFilename = os.hostname().split('.')[0]+'_'+HBAccessory.displayName.replace(/\//g,'_')+'_persist.json';
+	try {
+		if (!fs.existsSync(options.path+filename) && fs.existsSync(options.path+oldFilename)) {
+			const sameName = Object.values(this.accessories).filter((accessory) => accessory.displayName === HBAccessory.displayName);
+			if (sameName.length === 1) {
+				fs.renameSync(options.path+oldFilename, options.path+filename);
+			} else { // their histories are mixed in this file
+				this.log('|warning','Historique Eve non repris : '+sameName.length+' accessoires s\'appellent « '+HBAccessory.displayName+' » et partageaient le même fichier');
+			}
+		}
+	}
+	catch(e) {
+		this.log('|warning','Historique Eve non repris : '+(e && e.message ? e.message : e));
+	}
+	const logging = new FakeGatoHistoryService(type, HBAccessory, {...options, filename});
+	logging.subtype = subtype;
+	logging.cmd_id = cmd_id;
+	// not enumerable : the whole history would also be written in Homebridge's cache
+	Object.defineProperty(eqLogic, 'loggingService', {value:logging, enumerable:false, writable:true, configurable:true});
+	this.log('|debug',' Ajout service History :'+HBAccessory.displayName+' subtype:'+subtype+' cmd_id:'+cmd_id+' UUID:'+logging.UUID+' fichier:'+filename);
+	// starts with the current values, without waiting for a change
+	for (const {controlService, characteristics} of jeedomServices) {
+		for (const wanted of characteristics) {
+			if (wanted.UUID === Characteristic.On.UUID && eqLogic.hasAdaptive) {continue;} // its adaptive lighting isn't ready yet
+			if (EVE_CHARACTERISTICS.includes(wanted.UUID)) {this.getAccessoryValue(controlService.getCharacteristic(wanted), controlService);}
+		}
+	}
 };
 
 // -- getAccessoryValue
@@ -4034,12 +4128,7 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 							returnValue = true;
 						break;
 					}
-					if(this.fakegato && service.eqLogic && service.eqLogic.hasLogging && typeof service.eqLogic.loggingService.addEntry === 'function') {
-						service.eqLogic.loggingService.addEntry({
-							time: Math.round(new Date().valueOf() / 1000),
-							status: ((returnValue)?1:0),
-						});
-					}
+					this.addEveEntry(service, {status: toBool(returnValue)?1:0});
 					
 				} else if(service.modeSwitch){
 					for (const cmd of cmdList) {
@@ -4093,12 +4182,7 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 							break;
 						} else if ((cmd.generic_type == "SWITCH_STATE" || cmd.generic_type == "CAMERA_RECORD_STATE") && cmd.id == service.cmd_id) {
 							returnValue = cmd.currentValue;
-							if(this.fakegato && service.eqLogic && service.eqLogic.hasLogging && typeof service.eqLogic.loggingService.addEntry === 'function') {
-								service.eqLogic.loggingService.addEntry({
-									time: Math.round(new Date().valueOf() / 1000),
-									status: ((returnValue)?1:0),
-								});
-							}
+							this.addEveEntry(service, {status: toBool(returnValue)?1:0});
 							break;
 						} else if (PushButtonAssociated.indexOf(cmd.generic_type) != -1 && service.actions.Push && cmd.id == service.actions.Push.id) {
 							returnValue = false;
@@ -4218,12 +4302,7 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 				for (const cmd of cmdList) {
 					if (cmd.generic_type == 'CO2' && cmd.id == service.cmd_id) {
 						returnValue = parseInt(cmd.currentValue);
-						if(this.fakegato && service.eqLogic && service.eqLogic.hasLogging && typeof service.eqLogic.loggingService.addEntry === 'function') {
-							service.eqLogic.loggingService.addEntry({
-								time: Math.round(new Date().valueOf() / 1000),
-								ppm: returnValue,
-							});
-						}
+						this.addEveEntry(service, {ppm: returnValue});
 						break;
 					}
 				}
@@ -4235,12 +4314,7 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 						if(service.infos.Index && service.infos.Index.unite && service.infos.Index.unite.toLowerCase() == 'ppb') { // unit should be µg/m3 if it's ppb, multiply it by 4.57
 							returnValue = parseInt(returnValue*4.57);
 						}
-						if(this.fakegato && service.eqLogic && service.eqLogic.hasLogging && typeof service.eqLogic.loggingService.addEntry === 'function') {
-							service.eqLogic.loggingService.addEntry({
-								time: Math.round(new Date().valueOf() / 1000),
-								voc: returnValue,
-							});
-						}
+						this.addEveEntry(service, {voc: returnValue});
 						break;
 					}
 				}
@@ -4315,15 +4389,7 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 						} else {
 							returnValue = Characteristic.ContactSensorState.CONTACT_DETECTED;
 						}
-						if(this.fakegato && service.eqLogic && service.eqLogic.hasLogging && typeof service.eqLogic.loggingService.addEntry === 'function') {
-							/* if(returnValue === Characteristic.ContactSensorState.CONTACT_NOT_DETECTED) {
-								service.eqLogic.numberOpened++;
-							} */
-							service.eqLogic.loggingService.addEntry({
-								time: Math.round(new Date().valueOf() / 1000),
-								status: returnValue,
-							});
-						}
+						this.addEveEntry(service, {status: returnValue});
 						
 						break;
 					}
@@ -4333,12 +4399,7 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 				for (const cmd of cmdList) {
 					if (cmd.generic_type == 'BRIGHTNESS' && cmd.id == service.cmd_id) {
 						returnValue = cmd.currentValue;
-						if(this.fakegato && service.eqLogic && service.eqLogic.hasLogging && typeof service.eqLogic.loggingService.addEntry === 'function') {
-							service.eqLogic.loggingService.addEntry({
-								time: Math.round(new Date().valueOf() / 1000),
-								lux: returnValue,
-							});
-						}
+						this.addEveEntry(service, {lux: returnValue});
 						break;
 					}
 				}
@@ -4351,18 +4412,10 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 						(cmd.generic_type == 'WEATHER_TEMPERATURE' && cmd.id == service.infos.temperature.id)) {
 						
 						returnValue = cmd.currentValue;
-						if(this.fakegato && service.eqLogic && service.eqLogic.hasLogging && typeof service.eqLogic.loggingService.addEntry === 'function') {
-							if (cmd.generic_type == 'TEMPERATURE' || cmd.generic_type == 'WEATHER_TEMPERATURE') {
-								service.eqLogic.loggingService.addEntry({
-									time: Math.round(new Date().valueOf() / 1000),
-									temp: returnValue,
-								});
-							} else if (cmd.generic_type == 'THERMOSTAT_TEMPERATURE') {
-								service.eqLogic.loggingService.addEntry({
-									time: Math.round(new Date().valueOf() / 1000),
-									currentTemp: returnValue,
-								});
-							}
+						if (cmd.generic_type == 'TEMPERATURE' || cmd.generic_type == 'WEATHER_TEMPERATURE') {
+							this.addEveEntry(service, {temp: returnValue});
+						} else if (cmd.generic_type == 'THERMOSTAT_TEMPERATURE') {
+							this.addEveEntry(service, {currentTemp: returnValue});
 						}
 						break;
 					}
@@ -4377,12 +4430,7 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 						(cmd.generic_type == 'WEATHER_HUMIDITY' && cmd.id == service.infos.humidity.id)) {
 						
 						returnValue = cmd.currentValue;
-						if(this.fakegato && service.eqLogic && service.eqLogic.hasLogging && typeof service.eqLogic.loggingService.addEntry === 'function') {
-							service.eqLogic.loggingService.addEntry({
-								time: Math.round(new Date().valueOf() / 1000),
-								humidity: returnValue,
-							});
-						}
+						this.addEveEntry(service, {humidity: returnValue});
 						break;
 					}
 				}
@@ -4393,12 +4441,7 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 						(cmd.generic_type == 'WEATHER_PRESSURE' && cmd.id == service.infos.pressure.id)) {
 						
 						returnValue = cmd.currentValue;
-						if(this.fakegato && service.eqLogic && service.eqLogic.hasLogging && typeof service.eqLogic.loggingService.addEntry === 'function') {
-							service.eqLogic.loggingService.addEntry({
-								time: Math.round(new Date().valueOf() / 1000),
-								pressure: returnValue,
-							});
-						}
+						this.addEveEntry(service, {pressure: returnValue});
 						break;
 					}
 				}
@@ -4475,12 +4518,7 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 					if (cmd.generic_type == 'PRESENCE' && cmd.id == service.cmd_id) {
 						// returnValue = parseInt(service.invertBinary)==0 ? !toBool(cmd.currentValue) : toBool(cmd.currentValue); // invertBinary ? 
 						returnValue = toBool(cmd.currentValue);
-						if(this.fakegato && service.eqLogic && service.eqLogic.hasLogging && typeof service.eqLogic.loggingService.addEntry === 'function') {
-							service.eqLogic.loggingService.addEntry({
-								time: Math.round(new Date().valueOf() / 1000),
-								status: returnValue?1:0,
-							});
-						}
+						this.addEveEntry(service, {status: returnValue?1:0});
 						break;
 					}
 				}
@@ -4944,12 +4982,7 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 				for (const cmd of cmdList) {
 					if (cmd.generic_type == 'THERMOSTAT_SETPOINT') {
 						returnValue = cmd.currentValue;
-						if(this.fakegato && service.eqLogic && service.eqLogic.hasLogging && typeof service.eqLogic.loggingService.addEntry === 'function') {
-							service.eqLogic.loggingService.addEntry({
-								time: Math.round(new Date().valueOf() / 1000),
-								setTemp : returnValue,
-							});
-						}
+						this.addEveEntry(service, {setTemp: returnValue});
 						break;
 					}
 				}
@@ -5299,12 +5332,7 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 						if(service.infos.power && service.infos.power.unite && service.infos.power.unite.toLowerCase() == 'kw') {
 							returnValue = Math.round(cmd.currentValue*1000);
 						}
-						if(this.fakegato && service.eqLogic && service.eqLogic.hasLogging && typeof service.eqLogic.loggingService.addEntry === 'function') {
-							service.eqLogic.loggingService.addEntry({
-								time: Math.round(new Date().valueOf() / 1000),
-								power: returnValue,
-							});
-						}
+						this.addEveEntry(service, {power: returnValue});
 						break;
 					}
 				}
