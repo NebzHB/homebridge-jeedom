@@ -112,6 +112,7 @@ function JeedomPlatform(logger, config, api) {
 		this.adaptiveEnabled = config.adaptiveEnabled;
 		
 		this.pathHomebridgeConf = api.user.storagePath()+'/';
+		this.startId = Date.now(); // tells this start from the previous ones, in what is saved
 		
 		this.fakegato=false;
 		if(config.fakegato==true) {
@@ -1757,12 +1758,13 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 				Serv.subtype = Serv.subtype || '';
 				Serv.subtype = eqLogic.id + '-' + Serv.cmd_id + '-' + Serv.subtype;
 				
-				if(this.fakegato && !eqLogic.hasLogging) {
+				if(this.fakegato && !HBservices.some((service) => service.characteristics.includes(Characteristic.Sensitivity))) { // for the first motion sensor of the equipment
 					HBservice.characteristics.push(Characteristic.Sensitivity,Characteristic.Duration,Characteristic.LastActivation);
 					Serv.addOptionalCharacteristic(Characteristic.Sensitivity);
 					Serv.addOptionalCharacteristic(Characteristic.Duration);
 					Serv.addOptionalCharacteristic(Characteristic.LastActivation);
-
+				}
+				if(this.fakegato && !eqLogic.hasLogging) {
 					// eqLogic.loggingService = {type:"motion", options:{storage:'googleDrive',folder:'fakegato',keyPath:'/home/pi/.homebridge/'},subtype:Serv.eqID+'-history',cmd_id:Serv.eqID};
 					eqLogic.loggingService = {type:"motion", options:{storage:'fs',path:this.pathHomebridgeConf},subtype:Serv.eqID+'-history',cmd_id:Serv.eqID};
 
@@ -2122,15 +2124,15 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 				Serv.subtype = Serv.subtype || '';
 				Serv.subtype = eqLogic.id + '-' + Serv.cmd_id + '-' + Serv.subtype;
 				
-				if(this.fakegato && !eqLogic.hasLogging) {
-					// Serv.eqLogic.numberOpened = 0;
+				if(this.fakegato && !HBservices.some((service) => service.characteristics.includes(Characteristic.TimesOpened))) { // counted for the first contact of the equipment
 					HBservice.characteristics.push(Characteristic.TimesOpened,Characteristic.Char118,Characteristic.Char119,Characteristic.ResetTotal,Characteristic.LastActivation);
 					Serv.addOptionalCharacteristic(Characteristic.TimesOpened);
 					Serv.addOptionalCharacteristic(Characteristic.Char118);
 					Serv.addOptionalCharacteristic(Characteristic.Char119);
 					Serv.addOptionalCharacteristic(Characteristic.ResetTotal);
 					Serv.addOptionalCharacteristic(Characteristic.LastActivation);
-
+				}
+				if(this.fakegato && !eqLogic.hasLogging) {
 					eqLogic.loggingService = {type:"door", options:{storage:'fs',path:this.pathHomebridgeConf},subtype:Serv.eqID+'-history',cmd_id:Serv.eqID};
 					eqLogic.hasLogging=true;
 				}
@@ -3363,8 +3365,10 @@ JeedomPlatform.prototype.addAccessory = function(jeedomAccessory) {
 			jeedomAccessory.initAccessory(HBAccessory);
 			this.accessories[jeedomAccessory.UUID] = HBAccessory;
 		}
-		let numberOpened,lastAct;
+		let numberOpened,lastAct,doorTimes,resetTotal;
 		if(this.fakegato) {
+			doorTimes = HBAccessory.context && HBAccessory.context.eqLogic && HBAccessory.context.eqLogic.doorTimes || jeedomAccessory.context.eqLogic.doorTimes || {}; // the last one : new accessory, already counting
+			resetTotal = HBAccessory.context && HBAccessory.context.eqLogic && HBAccessory.context.eqLogic.resetTotal || 0;
 			numberOpened = HBAccessory.context && HBAccessory.context.eqLogic && HBAccessory.context.eqLogic.numberOpened || 0;
 			lastAct = HBAccessory.context && HBAccessory.context.eqLogic && HBAccessory.context.eqLogic.lastAct || 0;
 		}
@@ -3372,9 +3376,13 @@ JeedomPlatform.prototype.addAccessory = function(jeedomAccessory) {
 		if(this.fakegato) {
 			HBAccessory.context.eqLogic.numberOpened=numberOpened;
 			HBAccessory.context.eqLogic.lastAct=lastAct;
+			HBAccessory.context.eqLogic.doorTimes=doorTimes;
+			HBAccessory.context.eqLogic.resetTotal=resetTotal;
 		} else {
 			HBAccessory.context.eqLogic.numberOpened=undefined;
 			HBAccessory.context.eqLogic.lastAct=undefined;
+			HBAccessory.context.eqLogic.doorTimes=undefined;
+			HBAccessory.context.eqLogic.resetTotal=undefined;
 			if (!this.eveFilesRemoved) { // once is enough
 				this.eveFilesRemoved = true;
 				require('child_process').exec('sudo rm -f '+this.pathHomebridgeConf+'*_persist.json');
@@ -3548,7 +3556,13 @@ JeedomPlatform.prototype.setAccessoryValue = function(value, characteristic, ser
 			case Characteristic.ResetTotal.UUID :
 				this.log('info','--Reset Graphiques Reçu');
 				service.eqLogic.numberOpened = 0;
+				service.eqLogic.doorTimes = {};
+				service.eqLogic.resetTotal = value;
 				this.saveLater(service);
+			break;
+			case Characteristic.Char118.UUID :
+			case Characteristic.Char119.UUID :
+				this.log('debug','Durée ouvert/fermé : seule la remise à zéro est prise en compte');
 			break;
 			case Characteristic.On.UUID :
 				if(service.infos.scenario) {
@@ -4002,11 +4016,12 @@ JeedomPlatform.prototype.changeAccessoryValue = function(characteristic, service
 				for (const cmd of cmdList) {
 					if ((cmd.generic_type == 'OPENING' || cmd.generic_type == 'OPENING_WINDOW') && cmd.id == service.cmd_id) {
 						
-						if(this.fakegato) {
+						if(this.fakegato && service.testCharacteristic(Characteristic.TimesOpened)) {
 							const realValue = parseInt(service.invertBinary)==0 ? toBool(cmd.currentValue) : !toBool(cmd.currentValue); // invertBinary ?
 							if(realValue === false) {
 								service.eqLogic.numberOpened++;
 							}
+							this.countDoorTime(service, realValue === false);
 							service.eqLogic.lastAct=this.eveTime(service.eqLogic);
 							this.saveLater(service);
 						}
@@ -4017,7 +4032,7 @@ JeedomPlatform.prototype.changeAccessoryValue = function(characteristic, service
 			case Characteristic.MotionDetected.UUID :
 				for (const cmd of cmdList) {
 					if (cmd.generic_type == 'PRESENCE' && cmd.id == service.cmd_id) {
-						if(this.fakegato) {
+						if(this.fakegato && service.testCharacteristic(Characteristic.LastActivation)) {
 							service.eqLogic.lastAct=this.eveTime(service.eqLogic);
 							this.saveLater(service);
 						}
@@ -4037,6 +4052,27 @@ JeedomPlatform.prototype.eveTime = function(eqLogic) {
 	const logging = eqLogic.loggingService;
 	const initialTime = logging && typeof logging.getInitialTime === 'function' ? logging.getInitialTime() : undefined;
 	return initialTime ? Math.max(0,Math.round(new Date().valueOf() / 1000)-initialTime) : 0;
+};
+
+// -- countDoorTime
+// -- Desc : count how long a door has been open and closed, shown by the Eve app. The time while Homebridge is stopped isn't counted : its state is unknown
+// -- Params --
+// -- service : ContactSensor service
+// -- isOpen : state from now on
+// -- Return : {open, closed} in seconds
+JeedomPlatform.prototype.countDoorTime = function(service, isOpen) {
+	const eqLogic = service.eqLogic;
+	if (!eqLogic.doorTimes) {eqLogic.doorTimes = {};}
+	if (!eqLogic.doorTimes[service.subtype]) {eqLogic.doorTimes[service.subtype] = {open:0, closed:0};}
+	const times = eqLogic.doorTimes[service.subtype];
+	const now = process.uptime(); // doesn't jump when the clock is set
+	if (times.start === this.startId) {
+		times[times.isOpen ? 'open' : 'closed'] += now - times.since;
+	}
+	times.start = this.startId;
+	times.since = now;
+	times.isOpen = isOpen;
+	return times;
 };
 
 // -- saveLater
@@ -4309,6 +4345,20 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 			case Characteristic.TimesOpened.UUID :
 				this.log('info','Demande du nombre d\'ouverture de la porte',service.eqLogic.numberOpened);
 				returnValue = service.eqLogic.numberOpened;
+			break;
+			case Characteristic.ResetTotal.UUID :
+				returnValue = service.eqLogic.resetTotal || 0;
+			break;
+			case Characteristic.Char118.UUID : // seconds open
+			case Characteristic.Char119.UUID : // seconds closed
+				for (const cmd of cmdList) {
+					if ((cmd.generic_type == 'OPENING' || cmd.generic_type == 'OPENING_WINDOW') && cmd.id == service.cmd_id) {
+						const isOpen = parseInt(service.invertBinary)==0 ? !toBool(cmd.currentValue) : toBool(cmd.currentValue);
+						const times = this.countDoorTime(service, isOpen);
+						returnValue = Math.round(characteristic.UUID === Characteristic.Char118.UUID ? times.open : times.closed);
+						break;
+					}
+				}
 			break;
 			case Characteristic.LastActivation.UUID :
 				this.log('info','Demande de la dernière activation',service.eqLogic.lastAct);
