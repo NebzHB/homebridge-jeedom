@@ -26,8 +26,11 @@ const EVE_TYPES = {
 	weather: {temp:'temp', humidity:'humidity', pressure:'pressure'},
 	room: {temp:'temp', humidity:'humidity', ppm:'ppm'},
 	room2: {temp:'temp', humidity:'humidity', voc:'voc'},
-	thermo: {temp:'currentTemp', setTemp:'setTemp'},
+	thermo: {temp:'currentTemp', setTemp:'setTemp', valvePosition:'valvePosition'},
 };
+// what an Eve Thermo without any program answers : no temperature offset (12), programs disabled (13), correctly installed (14), no vacation (19),
+// no eco/comfort temperatures (f4), empty week (fa)
+const EVE_EMPTY_PROGRAM = Buffer.from('1200130014c01900fff400000000fa'+'ff'.repeat(7*8),'hex').toString('base64');
 let Access, Accessory, Service, Characteristic, AdaptiveLightingController, UUIDGen, Units, Formats, Perms, FakeGatoHistoryService, HapStatusError, HAPStatus;
 const fs = require('fs');
 const os = require('os');
@@ -72,6 +75,7 @@ module.exports = function(homebridge) {
 		{service:Service.TemperatureSensor, characteristic:Characteristic.CurrentTemperature, value:'temp'},
 		{service:Service.Thermostat, characteristic:Characteristic.CurrentTemperature, value:'temp'},
 		{characteristic:Characteristic.TargetTemperature, value:'setTemp'},
+		{characteristic:Characteristic.ValvePosition, value:'valvePosition'},
 		{service:Service.HumiditySensor, characteristic:Characteristic.CurrentRelativeHumidity, value:'humidity'},
 		{characteristic:Characteristic.AirPressure, value:'pressure'},
 		{characteristic:Characteristic.MotionDetected, value:'motion'},
@@ -2740,6 +2744,12 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 				Serv.subtype = Serv.subtype || '';
 				Serv.subtype = eqLogic.id + '-' + Serv.cmd_id + '-' + Serv.subtype;
 				if(this.useMatter) {matterAccessories.push(this.matter.buildThermostatAccessory(eqLogic, Serv, eqLogic.name));}
+				if(this.fakegato) { // the Eve app needs them to show the setpoint in the graph
+					[Characteristic.ValvePosition, Characteristic.ProgramData, Characteristic.ProgramCommand].forEach((characteristic) => {
+						HBservice.characteristics.push(characteristic);
+						Serv.addCharacteristic(characteristic);
+					});
+				}
 				if(this.fakegato && !eqLogic.hasLogging) {
 					eqLogic.loggingService ={type:"thermo", options:{storage:'fs',path:this.pathHomebridgeConf},subtype:Serv.eqID+'-history',cmd_id:Serv.eqID};
 					eqLogic.hasLogging=true;
@@ -3531,6 +3541,9 @@ JeedomPlatform.prototype.setAccessoryValue = function(value, characteristic, ser
 		switch (characteristic.UUID) {
 			case Characteristic.ConfiguredName.UUID :
 				this.log('debug','Set ConfiguredName - do nothing');
+			break;
+			case Characteristic.ProgramCommand.UUID :
+				this.log('debug','Commande de programme d\'Eve ignorée : les programmes sont dans Jeedom');
 			break;
 			case Characteristic.ResetTotal.UUID :
 				this.log('info','--Reset Graphiques Reçu');
@@ -4486,6 +4499,15 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 			break;
 			case Characteristic.TemperatureDisplayUnits.UUID :
 				returnValue = Characteristic.TemperatureDisplayUnits.CELSIUS;
+			break;
+			case Characteristic.ValvePosition.UUID : { // Jeedom doesn't know it : 100% while heating or cooling, its average in the history is the share of the time spent at it
+				const state = this.getAccessoryValue({UUID:Characteristic.CurrentHeatingCoolingState.UUID}, service);
+				returnValue = state === Characteristic.CurrentHeatingCoolingState.HEAT || state === Characteristic.CurrentHeatingCoolingState.COOL ? 100 : 0;
+				this.addEveEntry(service, {valvePosition: returnValue});
+			}
+			break;
+			case Characteristic.ProgramData.UUID :
+				returnValue = EVE_EMPTY_PROGRAM;
 			break;
 			case Characteristic.CurrentRelativeHumidity.UUID :
 				for (const cmd of cmdList) {
@@ -6286,6 +6308,7 @@ JeedomPlatform.prototype.updateSubscribers = function(update) {
 	const updateID = update.option.scenario_id || update.option.cmd_id;
 	for (let i = 0; i < this.updateSubscriptions.length; i++) {
 		const {characteristic: subCharact, service: subService} = this.updateSubscriptions[i];
+		if(subCharact.UUID === Characteristic.ProgramData.UUID || subCharact.UUID === Characteristic.ProgramCommand.UUID) {continue;} // never changes
 		
 		// this.log('debug',"update :",updateID,JSON.stringify(subService.infos),JSON.stringify(subService.statusArr),subCharact.UUID);
 		const infoFound = findMyID(subService.infos,updateID);
@@ -6611,6 +6634,51 @@ function RegisterCustomCharacteristics() {
 	Characteristic.ResetTotal=ResetTotal;
 	// / contacts helpers
 	
+	// Thermostat helpers (Eve Thermo)
+	class ValvePosition extends Characteristic {
+		constructor() {
+			super('Valve Position', ValvePosition.UUID);
+			this.setProps({
+				format: Formats.UINT8,
+				unit: Units.PERCENTAGE,
+				maxValue: 100,
+				minValue: 0,
+				minStep: 1,
+				perms: [Perms.PAIRED_READ, Perms.NOTIFY],
+			});
+			this.value = this.getDefaultValue();
+		}
+	}
+	ValvePosition.UUID = 'E863F12E-079E-48FF-8F27-9C2605A29F52';
+	Characteristic.ValvePosition=ValvePosition;
+
+	class ProgramData extends Characteristic {
+		constructor() {
+			super('Program Data', ProgramData.UUID);
+			this.setProps({
+				format: Formats.DATA,
+				perms: [Perms.PAIRED_READ, Perms.NOTIFY],
+			});
+			this.value = EVE_EMPTY_PROGRAM;
+		}
+	}
+	ProgramData.UUID = 'E863F12F-079E-48FF-8F27-9C2605A29F52';
+	Characteristic.ProgramData=ProgramData;
+
+	class ProgramCommand extends Characteristic {
+		constructor() {
+			super('Program Command', ProgramCommand.UUID);
+			this.setProps({
+				format: Formats.DATA,
+				perms: [Perms.PAIRED_WRITE],
+			});
+			this.value = this.getDefaultValue();
+		}
+	}
+	ProgramCommand.UUID = 'E863F12C-079E-48FF-8F27-9C2605A29F52';
+	Characteristic.ProgramCommand=ProgramCommand;
+	// /Thermostat helpers
+
 	// Motion Helpers
 	class Sensitivity extends Characteristic {
 		constructor() {
