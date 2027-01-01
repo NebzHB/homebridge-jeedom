@@ -28,9 +28,6 @@ const EVE_TYPES = {
 	room2: {temp:'temp', humidity:'humidity', voc:'voc'},
 	thermo: {temp:'currentTemp', setTemp:'setTemp', valvePosition:'valvePosition'},
 };
-// what an Eve Thermo without any program answers : no temperature offset (12), programs disabled (13), correctly installed (14), no vacation (19),
-// no eco/comfort temperatures (f4), empty week (fa)
-const EVE_EMPTY_PROGRAM = Buffer.from('1200130014c01900fff400000000fa'+'ff'.repeat(7*8),'hex').toString('base64');
 let Access, Accessory, Service, Characteristic, AdaptiveLightingController, UUIDGen, Units, Formats, Perms, FakeGatoHistoryService, HapStatusError, HAPStatus;
 const fs = require('fs');
 const os = require('os');
@@ -2744,11 +2741,9 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 				Serv.subtype = Serv.subtype || '';
 				Serv.subtype = eqLogic.id + '-' + Serv.cmd_id + '-' + Serv.subtype;
 				if(this.useMatter) {matterAccessories.push(this.matter.buildThermostatAccessory(eqLogic, Serv, eqLogic.name));}
-				if(this.fakegato) { // the Eve app needs them to show the setpoint in the graph
-					[Characteristic.ValvePosition, Characteristic.ProgramData, Characteristic.ProgramCommand].forEach((characteristic) => {
-						HBservice.characteristics.push(characteristic);
-						Serv.addCharacteristic(characteristic);
-					});
+				if(this.fakegato) { // share of the time spent heating. Its two Eve Thermo neighbours (ProgramData, ProgramCommand) only bring a schedule that Jeedom can't follow
+					HBservice.characteristics.push(Characteristic.ValvePosition);
+					Serv.addCharacteristic(Characteristic.ValvePosition);
 				}
 				if(this.fakegato && !eqLogic.hasLogging) {
 					eqLogic.loggingService ={type:"thermo", options:{storage:'fs',path:this.pathHomebridgeConf},subtype:Serv.eqID+'-history',cmd_id:Serv.eqID};
@@ -3541,9 +3536,6 @@ JeedomPlatform.prototype.setAccessoryValue = function(value, characteristic, ser
 		switch (characteristic.UUID) {
 			case Characteristic.ConfiguredName.UUID :
 				this.log('debug','Set ConfiguredName - do nothing');
-			break;
-			case Characteristic.ProgramCommand.UUID :
-				this.log('debug','Commande de programme d\'Eve ignorée : les programmes sont dans Jeedom');
 			break;
 			case Characteristic.ResetTotal.UUID :
 				this.log('info','--Reset Graphiques Reçu');
@@ -4505,9 +4497,6 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 				returnValue = state === Characteristic.CurrentHeatingCoolingState.HEAT || state === Characteristic.CurrentHeatingCoolingState.COOL ? 100 : 0;
 				this.addEveEntry(service, {valvePosition: returnValue});
 			}
-			break;
-			case Characteristic.ProgramData.UUID :
-				returnValue = EVE_EMPTY_PROGRAM;
 			break;
 			case Characteristic.CurrentRelativeHumidity.UUID :
 				for (const cmd of cmdList) {
@@ -6308,7 +6297,6 @@ JeedomPlatform.prototype.updateSubscribers = function(update) {
 	const updateID = update.option.scenario_id || update.option.cmd_id;
 	for (let i = 0; i < this.updateSubscriptions.length; i++) {
 		const {characteristic: subCharact, service: subService} = this.updateSubscriptions[i];
-		if(subCharact.UUID === Characteristic.ProgramData.UUID || subCharact.UUID === Characteristic.ProgramCommand.UUID) {continue;} // never changes
 		
 		// this.log('debug',"update :",updateID,JSON.stringify(subService.infos),JSON.stringify(subService.statusArr),subCharact.UUID);
 		const infoFound = findMyID(subService.infos,updateID);
@@ -6651,32 +6639,6 @@ function RegisterCustomCharacteristics() {
 	}
 	ValvePosition.UUID = 'E863F12E-079E-48FF-8F27-9C2605A29F52';
 	Characteristic.ValvePosition=ValvePosition;
-
-	class ProgramData extends Characteristic {
-		constructor() {
-			super('Program Data', ProgramData.UUID);
-			this.setProps({
-				format: Formats.DATA,
-				perms: [Perms.PAIRED_READ, Perms.NOTIFY],
-			});
-			this.value = EVE_EMPTY_PROGRAM;
-		}
-	}
-	ProgramData.UUID = 'E863F12F-079E-48FF-8F27-9C2605A29F52';
-	Characteristic.ProgramData=ProgramData;
-
-	class ProgramCommand extends Characteristic {
-		constructor() {
-			super('Program Command', ProgramCommand.UUID);
-			this.setProps({
-				format: Formats.DATA,
-				perms: [Perms.PAIRED_WRITE],
-			});
-			this.value = this.getDefaultValue();
-		}
-	}
-	ProgramCommand.UUID = 'E863F12C-079E-48FF-8F27-9C2605A29F52';
-	Characteristic.ProgramCommand=ProgramCommand;
 	// /Thermostat helpers
 
 	// Motion Helpers
