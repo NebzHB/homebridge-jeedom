@@ -76,7 +76,6 @@ module.exports = function(homebridge) {
 		{service:Service.HumiditySensor, characteristic:Characteristic.CurrentRelativeHumidity, value:'humidity'},
 		{characteristic:Characteristic.AirPressure, value:'pressure'},
 		{characteristic:Characteristic.MotionDetected, value:'motion'},
-		{characteristic:Characteristic.LeakDetected, value:'leak'},
 		{characteristic:Characteristic.CurrentPowerConsumption, value:'power'},
 	];
 	homebridge.registerPlatform('homebridge-jeedom', 'Jeedom', JeedomPlatform, true);
@@ -3079,14 +3078,10 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 					onOff.characteristics.push(Characteristic.LastActivation);
 					onOff.controlService.addCharacteristic(Characteristic.LastActivation);
 				}
-				const leak = HBservices.find((HBserv) => HBserv.controlService.UUID === Service.LeakSensor.UUID);
-				if(leak) {
-					leak.characteristics.push(Characteristic.LastActivation);
-					leak.controlService.addCharacteristic(Characteristic.LastActivation);
-				}
 				// after the others, so that what they already recorded keeps its type
-				if(!eqLogic.hasLogging && (leak || HBservices.some(isLight))) {
-					eqLogic.loggingService = {type:leak ? 'custom' : 'switch', options:{storage:'fs',path:this.pathHomebridgeConf},subtype:eqLogic.id+'-history',cmd_id:eqLogic.id};
+				// (not for the leak sensors : Eve takes them for an Eve Water Guard and hides them from the room)
+				if(!eqLogic.hasLogging && HBservices.some(isLight)) {
+					eqLogic.loggingService = {type:'switch', options:{storage:'fs',path:this.pathHomebridgeConf},subtype:eqLogic.id+'-history',cmd_id:eqLogic.id};
 					eqLogic.hasLogging=true;
 				}
 			}
@@ -3382,10 +3377,9 @@ JeedomPlatform.prototype.addAccessory = function(jeedomAccessory) {
 			jeedomAccessory.initAccessory(HBAccessory);
 			this.accessories[jeedomAccessory.UUID] = HBAccessory;
 		}
-		let numberOpened,lastAct,lastOnAct,lastLeakAct,doorTimes,resetTotal;
+		let numberOpened,lastAct,lastOnAct,doorTimes,resetTotal;
 		if(this.fakegato) {
 			lastOnAct = HBAccessory.context && HBAccessory.context.eqLogic && HBAccessory.context.eqLogic.lastOnAct || 0;
-			lastLeakAct = HBAccessory.context && HBAccessory.context.eqLogic && HBAccessory.context.eqLogic.lastLeakAct || 0;
 			doorTimes = HBAccessory.context && HBAccessory.context.eqLogic && HBAccessory.context.eqLogic.doorTimes || jeedomAccessory.context.eqLogic.doorTimes || {}; // the last one : new accessory, already counting
 			resetTotal = HBAccessory.context && HBAccessory.context.eqLogic && HBAccessory.context.eqLogic.resetTotal || 0;
 			numberOpened = HBAccessory.context && HBAccessory.context.eqLogic && HBAccessory.context.eqLogic.numberOpened || 0;
@@ -3396,14 +3390,12 @@ JeedomPlatform.prototype.addAccessory = function(jeedomAccessory) {
 			HBAccessory.context.eqLogic.numberOpened=numberOpened;
 			HBAccessory.context.eqLogic.lastAct=lastAct;
 			HBAccessory.context.eqLogic.lastOnAct=lastOnAct;
-			HBAccessory.context.eqLogic.lastLeakAct=lastLeakAct;
 			HBAccessory.context.eqLogic.doorTimes=doorTimes;
 			HBAccessory.context.eqLogic.resetTotal=resetTotal;
 		} else {
 			HBAccessory.context.eqLogic.numberOpened=undefined;
 			HBAccessory.context.eqLogic.lastAct=undefined;
 			HBAccessory.context.eqLogic.lastOnAct=undefined;
-			HBAccessory.context.eqLogic.lastLeakAct=undefined;
 			HBAccessory.context.eqLogic.doorTimes=undefined;
 			HBAccessory.context.eqLogic.resetTotal=undefined;
 			if (!this.eveFilesRemoved) { // once is enough
@@ -4038,12 +4030,6 @@ JeedomPlatform.prototype.changeAccessoryValue = function(characteristic, service
 					this.saveLater(service);
 				}
 			break;
-			case Characteristic.LeakDetected.UUID :
-				if(this.fakegato && service.testCharacteristic(Characteristic.LastActivation)) {
-					service.eqLogic.lastLeakAct=this.eveTime(service.eqLogic);
-					this.saveLater(service);
-				}
-			break;
 			case Characteristic.ContactSensorState.UUID :
 				for (const cmd of cmdList) {
 					if ((cmd.generic_type == 'OPENING' || cmd.generic_type == 'OPENING_WINDOW') && cmd.id == service.cmd_id) {
@@ -4084,6 +4070,24 @@ JeedomPlatform.prototype.eveTime = function(eqLogic) {
 	const logging = eqLogic.loggingService;
 	const initialTime = logging && typeof logging.getInitialTime === 'function' ? logging.getInitialTime() : undefined;
 	return initialTime ? Math.max(0,Math.round(new Date().valueOf() / 1000)-initialTime) : 0;
+};
+
+// -- lastChangeInHistory
+// -- Desc : last activation when it isn't known yet, from the history. Eve takes 0 for 2001
+// -- Params --
+// -- service : Lightbulb, Switch, ContactSensor or MotionSensor service
+// -- Return : seconds since the first entry of the history, 0 if there is no history yet
+JeedomPlatform.prototype.lastChangeInHistory = function(service) {
+	const logging = service.eqLogic.loggingService;
+	const initialTime = logging && typeof logging.getInitialTime === 'function' ? logging.getInitialTime() : undefined;
+	if (!initialTime || !Array.isArray(logging.history)) {return 0;}
+	const value = {[Service.ContactSensor.UUID]:'contact', [Service.MotionSensor.UUID]:'motion'}[service.UUID] || 'status';
+	const name = EVE_TYPES[logging.accessoryType] ? EVE_TYPES[logging.accessoryType][value] : value;
+	const entries = logging.history.filter((entry) => entry && entry.time && entry[name] !== undefined).sort((a, b) => a.time - b.time);
+	if (!entries.length) {return 0;}
+	let first = entries.length - 1; // of the current state
+	while (first > 0 && Number(entries[first-1][name]) === Number(entries[first][name])) {first--;}
+	return Math.max(1,entries[first].time-initialTime);
 };
 
 // -- countDoorTime
@@ -4395,9 +4399,7 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 				}
 			break;
 			case Characteristic.LastActivation.UUID :
-				if([Service.Lightbulb.UUID, Service.Switch.UUID].includes(service.UUID)) {returnValue = service.eqLogic.lastOnAct || 0;}
-				else if(service.UUID === Service.LeakSensor.UUID) {returnValue = service.eqLogic.lastLeakAct || 0;}
-				else {returnValue = service.eqLogic.lastAct;}
+				returnValue = ([Service.Lightbulb.UUID, Service.Switch.UUID].includes(service.UUID) ? service.eqLogic.lastOnAct : service.eqLogic.lastAct) || this.lastChangeInHistory(service);
 				this.log('info','Demande de la dernière activation',returnValue);
 			break;
 			case Characteristic.ServiceLabelIndex.UUID :
@@ -4677,7 +4679,6 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 						} else {
 							returnValue = Characteristic.LeakDetected.LEAK_DETECTED;
 						}	
-						this.addEveEntry(service, {leak: returnValue});
 						break;
 					}
 				}
