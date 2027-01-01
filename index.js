@@ -16,7 +16,18 @@
 /* jshint esversion: 11,node: true,-W041: false */
 'use strict';
 
-let EVE_CHARACTERISTICS = []; // characteristics recorded in the history shown by the Eve app
+let EVE_CHARACTERISTICS = []; // characteristics recorded in the history shown by the Eve app : {service (any if absent), characteristic, value}
+// values each type of Eve history can show, with their name in fakegato-history. Other combinations use its type custom, which keeps the names below
+const EVE_TYPES = {
+	switch: {status:'status'},
+	motion: {motion:'status'},
+	door: {contact:'status'},
+	energy: {power:'power'},
+	weather: {temp:'temp', humidity:'humidity', pressure:'pressure'},
+	room: {temp:'temp', humidity:'humidity', ppm:'ppm'},
+	room2: {temp:'temp', humidity:'humidity', voc:'voc'},
+	thermo: {temp:'currentTemp', setTemp:'setTemp'},
+};
 let Access, Accessory, Service, Characteristic, AdaptiveLightingController, UUIDGen, Units, Formats, Perms, FakeGatoHistoryService, HapStatusError, HAPStatus;
 const fs = require('fs');
 const os = require('os');
@@ -52,9 +63,20 @@ module.exports = function(homebridge) {
 	HAPStatus = homebridge.hap.HAPStatus;
 	FakeGatoHistoryService = require('fakegato-history')(homebridge);
 	RegisterCustomCharacteristics();
-	EVE_CHARACTERISTICS = [Characteristic.On, Characteristic.PPM, Characteristic.VOCDensity, Characteristic.ContactSensorState, Characteristic.CurrentAmbientLightLevel,
-		Characteristic.CurrentTemperature, Characteristic.CurrentRelativeHumidity, Characteristic.AirPressure, Characteristic.MotionDetected,
-		Characteristic.TargetTemperature, Characteristic.CurrentPowerConsumption].map((characteristic) => characteristic.UUID);
+	EVE_CHARACTERISTICS = [
+		{characteristic:Characteristic.On, value:'status'},
+		{characteristic:Characteristic.PPM, value:'ppm'},
+		{characteristic:Characteristic.VOCDensity, value:'voc'},
+		{characteristic:Characteristic.ContactSensorState, value:'contact'},
+		{characteristic:Characteristic.CurrentAmbientLightLevel, value:'lux'},
+		{service:Service.TemperatureSensor, characteristic:Characteristic.CurrentTemperature, value:'temp'},
+		{service:Service.Thermostat, characteristic:Characteristic.CurrentTemperature, value:'temp'},
+		{characteristic:Characteristic.TargetTemperature, value:'setTemp'},
+		{service:Service.HumiditySensor, characteristic:Characteristic.CurrentRelativeHumidity, value:'humidity'},
+		{characteristic:Characteristic.AirPressure, value:'pressure'},
+		{characteristic:Characteristic.MotionDetected, value:'motion'},
+		{characteristic:Characteristic.CurrentPowerConsumption, value:'power'},
+	];
 	homebridge.registerPlatform('homebridge-jeedom', 'Jeedom', JeedomPlatform, true);
 };
 
@@ -4024,24 +4046,70 @@ JeedomPlatform.prototype.saveLater = function(service) {
 // -- Desc : add values to the history shown by the Eve app, only when they change (HomeKit reads them all the time)
 // -- Params --
 // -- service : service the values come from
-// -- values : object with the values, named as fakegato-history wants
+// -- values : object with the values, see EVE_CHARACTERISTICS for their names
 // -- Return : nothing
 JeedomPlatform.prototype.addEveEntry = function(service, values) {
 	const logging = this.fakegato && service.eqLogic && service.eqLogic.hasLogging && service.eqLogic.loggingService;
 	if (!logging || typeof logging.addEntry !== 'function') {return;}
 	if (!logging.known) {logging.known = {};}
+	const names = EVE_TYPES[logging.accessoryType];
 	const changed = {};
 	for (const key of Object.keys(values)) {
+		if (names && !names[key]) {continue;} // can't be shown by this type
 		// several sensors of the same kind in an equipment : the history follows the first one, mixing them makes no sense
 		if (!logging.known[key]) {logging.known[key] = {service:service.subtype};}
 		const known = logging.known[key];
 		if (values[key] === undefined || known.service !== service.subtype || known.value === values[key]) {continue;}
 		known.value = values[key];
-		changed[key] = values[key];
+		changed[names ? names[key] : key] = values[key];
 	}
 	if (Object.keys(changed).length) {
 		logging.addEntry({time: Math.round(new Date().valueOf() / 1000), ...changed});
 	}
+};
+
+// -- eveFile
+// -- Desc : name of the history file of an accessory, after having taken over the previous one if there is one
+// -- Params --
+// -- HBAccessory : Homebridge accessory
+// -- path : folder of the files
+// -- firstType : type of history of the accessory when it isn't combined
+// -- isCombined : true if it has several kinds of values (type custom, which has its own file : its values have other names)
+// -- Return : name of the file
+JeedomPlatform.prototype.eveFile = function(HBAccessory, path, firstType, isCombined) {
+	const eqLogic = HBAccessory.context.eqLogic;
+	const base = 'eve_'+(eqLogic.eqType_name === 'Scenario' ? 'scenario_' : '')+eqLogic.id;
+	const simpleFile = base+'_persist.json';
+	const filename = isCombined ? base+'_combi_persist.json' : simpleFile;
+	const oldFilename = os.hostname().split('.')[0]+'_'+HBAccessory.displayName.replace(/\//g,'_')+'_persist.json';
+	try {
+		if (fs.existsSync(path+filename)) {return filename;}
+		if (!fs.existsSync(path+simpleFile) && fs.existsSync(path+oldFilename)) {
+			const sameName = Object.values(this.accessories).filter((accessory) => accessory.displayName === HBAccessory.displayName);
+			if (sameName.length === 1) {
+				fs.renameSync(path+oldFilename, path+simpleFile);
+			} else { // their histories are mixed in this file
+				this.log('|warning','Historique Eve non repris : '+sameName.length+' accessoires s\'appellent « '+HBAccessory.displayName+' » et partageaient le même fichier');
+			}
+		}
+		if (isCombined && fs.existsSync(path+simpleFile)) { // the same values, with the names of the type custom
+			const saved = JSON.parse(fs.readFileSync(path+simpleFile,'utf8'));
+			saved.history = saved.history.map((entry) => {
+				if (!entry || typeof entry !== 'object' || entry.setRefTime) {return entry;}
+				const converted = {time:entry.time};
+				for (const [name, oldName] of Object.entries(EVE_TYPES[firstType])) {
+					if (entry[oldName] !== undefined) {converted[name] = entry[oldName];}
+				}
+				return converted;
+			});
+			fs.writeFileSync(path+filename, JSON.stringify(saved));
+			fs.unlinkSync(path+simpleFile);
+		}
+	}
+	catch(e) {
+		this.log('|warning','Historique Eve non repris : '+(e && e.message ? e.message : e));
+	}
+	return filename;
 };
 
 // -- startEveHistory
@@ -4053,22 +4121,23 @@ JeedomPlatform.prototype.addEveEntry = function(service, values) {
 // -- Return : nothing
 JeedomPlatform.prototype.startEveHistory = function(HBAccessory, jeedomServices) {
 	const eqLogic = HBAccessory.context.eqLogic;
-	const {type, options, subtype, cmd_id} = eqLogic.loggingService;
-	const filename = 'eve_'+(eqLogic.eqType_name === 'Scenario' ? 'scenario_' : '')+eqLogic.id+'_persist.json';
-	const oldFilename = os.hostname().split('.')[0]+'_'+HBAccessory.displayName.replace(/\//g,'_')+'_persist.json';
-	try {
-		if (!fs.existsSync(options.path+filename) && fs.existsSync(options.path+oldFilename)) {
-			const sameName = Object.values(this.accessories).filter((accessory) => accessory.displayName === HBAccessory.displayName);
-			if (sameName.length === 1) {
-				fs.renameSync(options.path+oldFilename, options.path+filename);
-			} else { // their histories are mixed in this file
-				this.log('|warning','Historique Eve non repris : '+sameName.length+' accessoires s\'appellent « '+HBAccessory.displayName+' » et partageaient le même fichier');
+	const {type:firstType, options, subtype, cmd_id} = eqLogic.loggingService;
+	const recorded = []; // what this accessory records
+	for (const {controlService, characteristics} of jeedomServices) {
+		for (const wanted of characteristics) {
+			const found = EVE_CHARACTERISTICS.find((eve) => eve.characteristic.UUID === wanted.UUID && (!eve.service || eve.service.UUID === controlService.UUID));
+			if (!found) {continue;}
+			if (found.value === 'status') { // lights, outlets... aren't recorded
+				const state = controlService.infos && controlService.infos.state;
+				if (!(controlService.infos && controlService.infos.scenario) && !(state && ['SWITCH_STATE','CAMERA_RECORD_STATE'].includes(state.generic_type))) {continue;}
 			}
+			recorded.push({controlService, wanted, value:found.value});
 		}
 	}
-	catch(e) {
-		this.log('|warning','Historique Eve non repris : '+(e && e.message ? e.message : e));
-	}
+	// several kinds of values (motion + temperature, switch + power...) : only the type custom shows them together
+	const isCombined = firstType !== 'custom' && recorded.some(({value}) => !EVE_TYPES[firstType][value]);
+	const type = isCombined ? 'custom' : firstType;
+	const filename = this.eveFile(HBAccessory, options.path, firstType, isCombined);
 	const logging = new FakeGatoHistoryService(type, HBAccessory, {...options, filename});
 	logging.subtype = subtype;
 	logging.cmd_id = cmd_id;
@@ -4076,11 +4145,9 @@ JeedomPlatform.prototype.startEveHistory = function(HBAccessory, jeedomServices)
 	Object.defineProperty(eqLogic, 'loggingService', {value:logging, enumerable:false, writable:true, configurable:true});
 	this.log('|debug',' Ajout service History :'+HBAccessory.displayName+' subtype:'+subtype+' cmd_id:'+cmd_id+' UUID:'+logging.UUID+' fichier:'+filename);
 	// starts with the current values, without waiting for a change
-	for (const {controlService, characteristics} of jeedomServices) {
-		for (const wanted of characteristics) {
-			if (wanted.UUID === Characteristic.On.UUID && eqLogic.hasAdaptive) {continue;} // its adaptive lighting isn't ready yet
-			if (EVE_CHARACTERISTICS.includes(wanted.UUID)) {this.getAccessoryValue(controlService.getCharacteristic(wanted), controlService);}
-		}
+	for (const {controlService, wanted} of recorded) {
+		if (wanted.UUID === Characteristic.On.UUID && eqLogic.hasAdaptive) {continue;} // its adaptive lighting isn't ready yet
+		this.getAccessoryValue(controlService.getCharacteristic(wanted), controlService);
 	}
 };
 
@@ -4389,7 +4456,7 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 						} else {
 							returnValue = Characteristic.ContactSensorState.CONTACT_DETECTED;
 						}
-						this.addEveEntry(service, {status: returnValue});
+						this.addEveEntry(service, {contact: returnValue});
 						
 						break;
 					}
@@ -4412,11 +4479,7 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 						(cmd.generic_type == 'WEATHER_TEMPERATURE' && cmd.id == service.infos.temperature.id)) {
 						
 						returnValue = cmd.currentValue;
-						if (cmd.generic_type == 'TEMPERATURE' || cmd.generic_type == 'WEATHER_TEMPERATURE') {
-							this.addEveEntry(service, {temp: returnValue});
-						} else if (cmd.generic_type == 'THERMOSTAT_TEMPERATURE') {
-							this.addEveEntry(service, {currentTemp: returnValue});
-						}
+						if (cmd.generic_type != 'THERMOSTAT_HC_TEMPERATURE') {this.addEveEntry(service, {temp: returnValue});}
 						break;
 					}
 				}
@@ -4518,7 +4581,7 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 					if (cmd.generic_type == 'PRESENCE' && cmd.id == service.cmd_id) {
 						// returnValue = parseInt(service.invertBinary)==0 ? !toBool(cmd.currentValue) : toBool(cmd.currentValue); // invertBinary ? 
 						returnValue = toBool(cmd.currentValue);
-						this.addEveEntry(service, {status: returnValue?1:0});
+						this.addEveEntry(service, {motion: returnValue?1:0});
 						break;
 					}
 				}
