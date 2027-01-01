@@ -3548,7 +3548,8 @@ JeedomPlatform.prototype.bindCharacteristicEvents = function(characteristic, ser
 	});
 	
 	if (this.fakegato) {
-		characteristic.on('change', (_callback) => {
+		characteristic.on('change', (change) => {
+			if (change && change.oldValue === change.newValue) {return;} // also emitted when Jeedom sends the same value again (power of a light...)
 			this.changeAccessoryValue(characteristic, service);
 		});
 	}
@@ -4030,6 +4031,7 @@ JeedomPlatform.prototype.changeAccessoryValue = function(characteristic, service
 			case Characteristic.On.UUID :
 				if(this.fakegato && service.testCharacteristic(Characteristic.LastActivation)) { // light, switch or scenario
 					service.eqLogic.lastOnAct=this.eveTime(service.eqLogic);
+					service.eqLogic.changedSinceStart=true;
 					this.saveLater(service);
 				}
 			break;
@@ -4044,6 +4046,7 @@ JeedomPlatform.prototype.changeAccessoryValue = function(characteristic, service
 							}
 							this.countDoorTime(service, realValue === false);
 							service.eqLogic.lastAct=this.eveTime(service.eqLogic);
+							service.eqLogic.changedSinceStart=true;
 							this.saveLater(service);
 						}
 						break;
@@ -4055,6 +4058,7 @@ JeedomPlatform.prototype.changeAccessoryValue = function(characteristic, service
 					if (cmd.generic_type == 'PRESENCE' && cmd.id == service.cmd_id) {
 						if(this.fakegato && service.testCharacteristic(Characteristic.LastActivation)) {
 							service.eqLogic.lastAct=this.eveTime(service.eqLogic);
+							service.eqLogic.changedSinceStart=true;
 							this.saveLater(service);
 						}
 						break;
@@ -4075,8 +4079,24 @@ JeedomPlatform.prototype.eveTime = function(eqLogic) {
 	return initialTime ? Math.max(0,Math.round(new Date().valueOf() / 1000)-initialTime) : 0;
 };
 
+// -- lastActivation
+// -- Desc : last activation, as Eve wants it. Eve takes 0 for 2001
+// -- Params --
+// -- service : Lightbulb, Switch, ContactSensor or MotionSensor service
+// -- Return : seconds since the first entry of the history, 0 if there is no history yet
+JeedomPlatform.prototype.lastActivation = function(service) {
+	const eqLogic = service.eqLogic;
+	const known = [Service.Lightbulb.UUID, Service.Switch.UUID].includes(service.UUID) ? eqLogic.lastOnAct : eqLogic.lastAct;
+	if (!known) {return this.lastChangeInHistory(service);}
+	if (eqLogic.changedSinceStart) {return known;}
+	// kept from before the start : can't be after the last change known by Jeedom (repeated values were taken for changes)
+	const date = jeedomChangeDate(service);
+	const initialTime = date && eqLogic.loggingService && typeof eqLogic.loggingService.getInitialTime === 'function' ? eqLogic.loggingService.getInitialTime() : undefined;
+	return initialTime ? Math.min(known, Math.max(1,date-initialTime)) : known;
+};
+
 // -- lastChangeInHistory
-// -- Desc : last activation when it isn't known yet, from the history or from Jeedom (scenarios and switches). Eve takes 0 for 2001
+// -- Desc : last activation when it isn't known yet, from the history or from Jeedom
 // -- Params --
 // -- service : Lightbulb, Switch, ContactSensor or MotionSensor service
 // -- Return : seconds since the first entry of the history, 0 if there is no history yet
@@ -4091,11 +4111,9 @@ JeedomPlatform.prototype.lastChangeInHistory = function(service) {
 	while (first > 0 && Number(entries[first-1][name]) === Number(entries[first][name])) {first--;}
 	let time = first >= 0 ? entries[first].time : undefined;
 	if (first <= 0) { // no change left in the history (the oldest entries are overwritten) : Jeedom may know when it was
-		const infos = service.UUID === Service.Switch.UUID && service.infos || {};
-		if (infos.scenario && infos.scenario.lastLaunch) {
-			time = infos.scenario.lastLaunch;
-		} else if (infos.state && infos.state.valueDate) { // never after the history : Jeedom loses this date with its cache
-			time = Math.min(infos.state.valueDate, time || Infinity);
+		const date = jeedomChangeDate(service);
+		if (date) { // never after the history, except for the scenarios : Jeedom loses the date of a value with its cache
+			time = service.infos.scenario ? date : Math.min(date, time || Infinity);
 		}
 	}
 	return time ? Math.max(1,time-initialTime) : 0;
@@ -4410,7 +4428,7 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 				}
 			break;
 			case Characteristic.LastActivation.UUID :
-				returnValue = ([Service.Lightbulb.UUID, Service.Switch.UUID].includes(service.UUID) ? service.eqLogic.lastOnAct : service.eqLogic.lastAct) || this.lastChangeInHistory(service);
+				returnValue = this.lastActivation(service);
 				this.log('info','Demande de la dernière activation',returnValue);
 			break;
 			case Characteristic.ServiceLabelIndex.UUID :
@@ -7230,9 +7248,13 @@ JeedomBridgedAccessory.prototype.addServices = function(newAccessory,services,ca
 					characteristic.props.minStep = 0.01;
 				}
 				// offline equipment : HomeKit only gets "no response", so start from the last values known by Jeedom instead of the default ones (battery at 0%...)
-				if (characteristic.props.perms.includes(Perms.PAIRED_READ) && this.platform.getAccessoryValue(characteristic, service.controlService) === 'no_response') {
+				const firstValue = characteristic.props.perms.includes(Perms.PAIRED_READ) ? this.platform.getAccessoryValue(characteristic, service.controlService) : undefined;
+				if (firstValue === 'no_response') {
 					const lastValue = this.platform.getAccessoryValue(characteristic, service.controlService, null, true);
 					if (lastValue !== undefined && lastValue !== null) {characteristic.updateValue(sanitizeValue(lastValue,characteristic), undefined, 'fromCache');}
+				} else if (this.platform.fakegato && (cachedValue === undefined || cachedValue === null) && firstValue !== undefined && firstValue !== null &&
+					[Characteristic.On.UUID, Characteristic.ContactSensorState.UUID, Characteristic.MotionDetected.UUID].includes(characteristic.UUID)) {
+					characteristic.updateValue(sanitizeValue(firstValue,characteristic), undefined, 'fromCache'); // new accessory : its first value isn't a change (last activation in Eve)
 				}
 				this.platform.bindCharacteristicEvents(characteristic, service.controlService);
 				this.log('|debug','    Caractéristique :'+characteristic.displayName+' valeur initiale:'+characteristic.value);
@@ -7551,6 +7573,14 @@ function thermoModeOf(value, modes) {
 // -- Params --
 // -- id : id to find
 // -- Return : Object found
+// date of the last change known by Jeedom when Homebridge started (last launch of a scenario), for the "last activation" in Eve
+function jeedomChangeDate(service) {
+	const infos = service.infos || {};
+	if (infos.scenario) {return infos.scenario.lastLaunch;}
+	const info = infos.opening || infos.presence || infos.state_bool || infos.state;
+	return info ? info.valueDate : undefined;
+}
+
 function findMyID(obj,id) {
 	if (!obj) {return -1;}
 	for(const key in obj) {
