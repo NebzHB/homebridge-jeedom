@@ -76,6 +76,7 @@ module.exports = function(homebridge) {
 		{service:Service.HumiditySensor, characteristic:Characteristic.CurrentRelativeHumidity, value:'humidity'},
 		{characteristic:Characteristic.AirPressure, value:'pressure'},
 		{characteristic:Characteristic.MotionDetected, value:'motion'},
+		{characteristic:Characteristic.LeakDetected, value:'leak'},
 		{characteristic:Characteristic.CurrentPowerConsumption, value:'power'},
 	];
 	homebridge.registerPlatform('homebridge-jeedom', 'Jeedom', JeedomPlatform, true);
@@ -333,6 +334,8 @@ JeedomPlatform.prototype.JeedomScenarios2HomeKitAccessories = function(scenarios
 						// HBservice.characteristics.push(Characteristic.Sensitivity,Characteristic.Duration,Characteristic.LastActivation);
 
 						// eqLogic.loggingService = {type:"motion", options:{storage:'googleDrive',folder:'fakegato',keyPath:'/home/pi/.homebridge/'},subtype:Serv.eqID+'-history',cmd_id:Serv.eqID};
+						HBservice.characteristics.push(Characteristic.LastActivation);
+						Serv.addCharacteristic(Characteristic.LastActivation);
 						scenario.loggingService = {type:"switch", options:{storage:'fs',path:this.pathHomebridgeConf},subtype:Serv.eqID+'-history',cmd_id:Serv.eqID};
 
 						scenario.hasLogging=true;
@@ -3068,6 +3071,25 @@ JeedomPlatform.prototype.AccessoireCreateHomebridge = function(device) {
 
 		if (HBservices.length != 0) {
 			if (DEV_DEBUG) {this.log('|debug','HBservices : '+JSON.stringify(HBservices));}
+			if(this.fakegato) {
+				const isLight = (HBserv) => HBserv.controlService.UUID === Service.Lightbulb.UUID;
+				const isSwitch = (HBserv) => HBserv.controlService.UUID === Service.Switch.UUID && HBserv.controlService.infos && HBserv.controlService.infos.state && ['SWITCH_STATE','CAMERA_RECORD_STATE'].includes(HBserv.controlService.infos.state.generic_type);
+				const onOff = HBservices.find((HBserv) => isLight(HBserv) || isSwitch(HBserv)); // the one followed by the history
+				if(onOff) {
+					onOff.characteristics.push(Characteristic.LastActivation);
+					onOff.controlService.addCharacteristic(Characteristic.LastActivation);
+				}
+				const leak = HBservices.find((HBserv) => HBserv.controlService.UUID === Service.LeakSensor.UUID);
+				if(leak) {
+					leak.characteristics.push(Characteristic.LastActivation);
+					leak.controlService.addCharacteristic(Characteristic.LastActivation);
+				}
+				// after the others, so that what they already recorded keeps its type
+				if(!eqLogic.hasLogging && (leak || HBservices.some(isLight))) {
+					eqLogic.loggingService = {type:leak ? 'custom' : 'switch', options:{storage:'fs',path:this.pathHomebridgeConf},subtype:eqLogic.id+'-history',cmd_id:eqLogic.id};
+					eqLogic.hasLogging=true;
+				}
+			}
 			createdAccessory = this.createAccessory(HBservices, eqLogic);
 			this.addAccessory(createdAccessory);
 			HBservices = [];
@@ -3360,8 +3382,10 @@ JeedomPlatform.prototype.addAccessory = function(jeedomAccessory) {
 			jeedomAccessory.initAccessory(HBAccessory);
 			this.accessories[jeedomAccessory.UUID] = HBAccessory;
 		}
-		let numberOpened,lastAct,doorTimes,resetTotal;
+		let numberOpened,lastAct,lastOnAct,lastLeakAct,doorTimes,resetTotal;
 		if(this.fakegato) {
+			lastOnAct = HBAccessory.context && HBAccessory.context.eqLogic && HBAccessory.context.eqLogic.lastOnAct || 0;
+			lastLeakAct = HBAccessory.context && HBAccessory.context.eqLogic && HBAccessory.context.eqLogic.lastLeakAct || 0;
 			doorTimes = HBAccessory.context && HBAccessory.context.eqLogic && HBAccessory.context.eqLogic.doorTimes || jeedomAccessory.context.eqLogic.doorTimes || {}; // the last one : new accessory, already counting
 			resetTotal = HBAccessory.context && HBAccessory.context.eqLogic && HBAccessory.context.eqLogic.resetTotal || 0;
 			numberOpened = HBAccessory.context && HBAccessory.context.eqLogic && HBAccessory.context.eqLogic.numberOpened || 0;
@@ -3371,11 +3395,15 @@ JeedomPlatform.prototype.addAccessory = function(jeedomAccessory) {
 		if(this.fakegato) {
 			HBAccessory.context.eqLogic.numberOpened=numberOpened;
 			HBAccessory.context.eqLogic.lastAct=lastAct;
+			HBAccessory.context.eqLogic.lastOnAct=lastOnAct;
+			HBAccessory.context.eqLogic.lastLeakAct=lastLeakAct;
 			HBAccessory.context.eqLogic.doorTimes=doorTimes;
 			HBAccessory.context.eqLogic.resetTotal=resetTotal;
 		} else {
 			HBAccessory.context.eqLogic.numberOpened=undefined;
 			HBAccessory.context.eqLogic.lastAct=undefined;
+			HBAccessory.context.eqLogic.lastOnAct=undefined;
+			HBAccessory.context.eqLogic.lastLeakAct=undefined;
 			HBAccessory.context.eqLogic.doorTimes=undefined;
 			HBAccessory.context.eqLogic.resetTotal=undefined;
 			if (!this.eveFilesRemoved) { // once is enough
@@ -4004,6 +4032,18 @@ JeedomPlatform.prototype.changeAccessoryValue = function(characteristic, service
 		const cmdList = this.jeedomClient.getDeviceCmdFromCache(service.eqID);
 
 		switch (characteristic.UUID) {
+			case Characteristic.On.UUID :
+				if(this.fakegato && service.testCharacteristic(Characteristic.LastActivation)) { // light, switch or scenario
+					service.eqLogic.lastOnAct=this.eveTime(service.eqLogic);
+					this.saveLater(service);
+				}
+			break;
+			case Characteristic.LeakDetected.UUID :
+				if(this.fakegato && service.testCharacteristic(Characteristic.LastActivation)) {
+					service.eqLogic.lastLeakAct=this.eveTime(service.eqLogic);
+					this.saveLater(service);
+				}
+			break;
 			case Characteristic.ContactSensorState.UUID :
 				for (const cmd of cmdList) {
 					if ((cmd.generic_type == 'OPENING' || cmd.generic_type == 'OPENING_WINDOW') && cmd.id == service.cmd_id) {
@@ -4168,7 +4208,7 @@ JeedomPlatform.prototype.startEveHistory = function(HBAccessory, jeedomServices)
 		for (const wanted of characteristics) {
 			const found = EVE_CHARACTERISTICS.find((eve) => eve.characteristic.UUID === wanted.UUID && (!eve.service || eve.service.UUID === controlService.UUID));
 			if (!found) {continue;}
-			if (found.value === 'status') { // lights, outlets... aren't recorded
+			if (found.value === 'status' && controlService.UUID !== Service.Lightbulb.UUID) { // outlets, fans... aren't recorded
 				const state = controlService.infos && controlService.infos.state;
 				if (!(controlService.infos && controlService.infos.scenario) && !(state && ['SWITCH_STATE','CAMERA_RECORD_STATE'].includes(state.generic_type))) {continue;}
 			}
@@ -4257,6 +4297,7 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 							if(parseInt(cmd.currentValue) == 0) {returnValue=false;}
 							else {returnValue=true;}
 							
+							this.addEveEntry(service, {status: returnValue?1:0});
 							if(service.eqLogic.hasAdaptive) {
 								if(service.eqLogic.doesLightOnWhenTempColIsChanged) {
 									if(returnValue == false) {
@@ -4273,6 +4314,7 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 								returnValue=false;
 							}
 
+							this.addEveEntry(service, {status: returnValue?1:0});
 							if(service.eqLogic.hasAdaptive) {
 								if(service.eqLogic.doesLightOnWhenTempColIsChanged) {
 									if(returnValue == false) {
@@ -4353,8 +4395,10 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 				}
 			break;
 			case Characteristic.LastActivation.UUID :
-				this.log('info','Demande de la dernière activation',service.eqLogic.lastAct);
-				returnValue = service.eqLogic.lastAct;
+				if([Service.Lightbulb.UUID, Service.Switch.UUID].includes(service.UUID)) {returnValue = service.eqLogic.lastOnAct || 0;}
+				else if(service.UUID === Service.LeakSensor.UUID) {returnValue = service.eqLogic.lastLeakAct || 0;}
+				else {returnValue = service.eqLogic.lastAct;}
+				this.log('info','Demande de la dernière activation',returnValue);
 			break;
 			case Characteristic.ServiceLabelIndex.UUID :
 				returnValue = service.ServiceLabelIndex || 1;
@@ -4633,6 +4677,7 @@ JeedomPlatform.prototype.getAccessoryValue = function(characteristic, service, i
 						} else {
 							returnValue = Characteristic.LeakDetected.LEAK_DETECTED;
 						}	
+						this.addEveEntry(service, {leak: returnValue});
 						break;
 					}
 				}
