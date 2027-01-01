@@ -4073,7 +4073,7 @@ JeedomPlatform.prototype.eveTime = function(eqLogic) {
 };
 
 // -- lastChangeInHistory
-// -- Desc : last activation when it isn't known yet, from the history. Eve takes 0 for 2001
+// -- Desc : last activation when it isn't known yet, from the history or from Jeedom (scenarios and switches). Eve takes 0 for 2001
 // -- Params --
 // -- service : Lightbulb, Switch, ContactSensor or MotionSensor service
 // -- Return : seconds since the first entry of the history, 0 if there is no history yet
@@ -4084,10 +4084,18 @@ JeedomPlatform.prototype.lastChangeInHistory = function(service) {
 	const value = {[Service.ContactSensor.UUID]:'contact', [Service.MotionSensor.UUID]:'motion'}[service.UUID] || 'status';
 	const name = EVE_TYPES[logging.accessoryType] ? EVE_TYPES[logging.accessoryType][value] : value;
 	const entries = logging.history.filter((entry) => entry && entry.time && entry[name] !== undefined).sort((a, b) => a.time - b.time);
-	if (!entries.length) {return 0;}
 	let first = entries.length - 1; // of the current state
 	while (first > 0 && Number(entries[first-1][name]) === Number(entries[first][name])) {first--;}
-	return Math.max(1,entries[first].time-initialTime);
+	let time = first >= 0 ? entries[first].time : undefined;
+	if (first <= 0) { // no change left in the history (the oldest entries are overwritten) : Jeedom may know when it was
+		const infos = service.UUID === Service.Switch.UUID && service.infos || {};
+		if (infos.scenario && infos.scenario.lastLaunch) {
+			time = infos.scenario.lastLaunch;
+		} else if (infos.state && infos.state.valueDate) { // never after the history : Jeedom loses this date with its cache
+			time = Math.min(infos.state.valueDate, time || Infinity);
+		}
+	}
+	return time ? Math.max(1,time-initialTime) : 0;
 };
 
 // -- countDoorTime
